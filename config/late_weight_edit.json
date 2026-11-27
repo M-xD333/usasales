@@ -1,6 +1,6 @@
 {
-  "mode": "canary",
+  "mode": "off",
   "public_preview_verified": false,
   "window_hours": 24,
-  "note": "One weight-only attempt; ordinary ON is forbidden until public preview verification. LATE_WEIGHT_EDITS=off disables."
+  "note": "Owner blocked activation. Preview/tests/runtime do not grant approval; no real edits in offline task."
 }

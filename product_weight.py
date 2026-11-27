@@ -6,6 +6,7 @@ import math
 import re
 import time
 import os
+import weight_policy
 from urllib.parse import urljoin, urlsplit
 
 FACTORS = {'kg': 1, 'kgs': 1, 'kilogram': 1, 'kilograms': 1, 'kgm': 1, 'кг': 1,
@@ -217,7 +218,7 @@ def prepare(deal, estimates=None):
                 deal['weight_sum_kg']=sum(known)
                 deal['weight_sum_provenance']={'source':'components','field':'sum; not measured parcel','ts':time.time()}
             else:deal['weight_missing_reason']='bundle_components_incomplete'
-    enabled=os.getenv('WEIGHT_ESTIMATES','1')=='1' if estimates is None else estimates
+    enabled=weight_policy.estimates_enabled() if estimates is None else estimates
     measured=any(deal.get('weight_'+k+'_kg') for k in ('pkg','net','sum'))
     deal.pop('weight_estimate_kg',None)
     if not enabled or measured:

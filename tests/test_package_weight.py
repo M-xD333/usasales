@@ -24,6 +24,14 @@ def fields(pkg=None,net=None):
     return W.from_product_fields({'additionalProperty':props},'https://example.org/product',NOW)
 
 
+@pytest.fixture(autouse=True)
+def approved_estimate_fixture(monkeypatch):
+    # Explicit unit-test policy injection only; repository owner gates remain false.
+    import weight_policy
+    monkeypatch.setattr(weight_policy,'read',lambda:{'o5_owner_approved':True,'late_edit_owner_approved':False})
+    monkeypatch.setenv('WEIGHT_ESTIMATES','1')
+
+
 @pytest.mark.parametrize('label,kind',[('Shipping Weight','pkg'),('Package Weight','pkg'),('Weight (with packaging)','pkg'),('Item Weight','net'),('Product Weight','net'),('Net Weight','net')])
 def test_explicit_field_names(label,kind):
     result=W.extract('<table><tr><th>'+label+'</th><td>16 oz</td></tr></table>','https://example.org/product',NOW)
@@ -66,9 +74,9 @@ def test_dry_run_five_cases_and_photo_fallback(case,expected):
     assert 'Вес: '+expected in bot.photo_caption(bot.build_message(d,info),d['url'])['caption']
 
 
-def test_estimates_on_by_owner_decision_and_explicitly_labelled(monkeypatch):
+def test_estimates_require_explicit_switch_after_test_approval(monkeypatch):
     monkeypatch.delenv('WEIGHT_ESTIMATES',raising=False);d=dict(approved(),cat='mouse')
-    assert W.display_deal(d)=='≈ 0.1-0.5 кг (оценка по категории)'
+    assert W.display_deal(d)=='не указан'
     monkeypatch.setenv('WEIGHT_ESTIMATES','1');assert W.display_deal(d)=='≈ 0.1-0.5 кг (оценка по категории)'
     assert not W.status(d)['found'] # Estimates never inflate measured coverage.
     monkeypatch.setenv('WEIGHT_ESTIMATES','0');assert W.display_deal(d)=='не указан'

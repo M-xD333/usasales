@@ -5,6 +5,7 @@ import signal
 import pickle
 import time
 import product_weight as W
+import weight_policy
 import product_images
 import store_links
 
@@ -71,7 +72,7 @@ class Lookup:
             values.update(ready)
             if self.knowledge:
                 product=dict(deal);W.apply(product,values);self.knowledge.remember(product)
-        if self.knowledge and not any(values.get('weight_'+k+'_kg') for k in ('pkg','net')):
+        if self.knowledge and weight_policy.estimates_enabled() and not any(values.get('weight_'+k+'_kg') for k in ('pkg','net')):
             values.update(self.knowledge.estimate(deal))
         if not values:values={'weight_missing_reason':'lookup_pending_or_budget_exhausted'}
         return values

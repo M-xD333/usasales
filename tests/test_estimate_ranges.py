@@ -7,8 +7,16 @@ import checkpoints as C
 from test_package_weight import fields,deal,NOW
 
 
+@pytest.fixture(autouse=True)
+def approved_estimate_fixture(monkeypatch):
+    # Explicit unit-test policy injection only; repository owner gates remain false.
+    import weight_policy
+    monkeypatch.setattr(weight_policy,'read',lambda:{'o5_owner_approved':True,'late_edit_owner_approved':False})
+    monkeypatch.setenv('WEIGHT_ESTIMATES','1')
+
+
 def test_category_range_and_off_switch_and_unknown(monkeypatch):
-    monkeypatch.delenv('WEIGHT_ESTIMATES',raising=False)
+    monkeypatch.setenv('WEIGHT_ESTIMATES','1')
     d={'cat':'case'};assert W.display_deal(d)=='≈ 6-12 кг (оценка по категории)'
     assert not W.status(d)['found'] and not d.get('weight_pkg_kg')
     assert W.display_deal({'cat':'unknown'})=='не указан'
