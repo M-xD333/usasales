@@ -21,7 +21,7 @@ def test_curated_403_unavailable_does_not_require_comparison():
     stats,send=run(candidate())
     assert stats['опубликовано']==1
     assert 'Цена из агрегатора, не проверена на странице Best Buy' in send.call_args.args[0]
-    assert 'оценка по категории' in send.call_args.args[0]
+    assert 'Вес: не указан' in send.call_args.args[0]
 
 
 def test_community_real_votes_and_explicit_contradiction_remain_required():

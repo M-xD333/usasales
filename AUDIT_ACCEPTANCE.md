@@ -1,5 +1,7 @@
 # Приёмка исправлений аудита usasales
 
+Текущая offline-задача 2026-11-27 отменяет прежние разрешения на production merge/правки и автоматизации. O5 и late-edit закрыты до отдельного решения; ниже также сохранена история предыдущих фаз.
+
 Регрессии проверяются без внешних магазинов и Telegram: сетевые ответы воспроизводятся фикстурами, Git-конфликты — настоящими временными репозиториями. Исходный `results.json` содержит наблюдения старого поведения, а не тестовые утверждения; ниже каждому из его 24 сценариев сопоставлена проверка желаемого результата. Все тесты запускаются через `python -m pytest -q`.
 
 | Сценарий исходного results.json | Требуемый результат | Проверка в tests/ |
@@ -51,7 +53,7 @@ Shipping Weight теперь разрешён и приоритетен; пре�
 | Amazon Package Dimensions | Только масса после `;`, не размеры/диапазоны | test_amazon_package_dimensions_not_dimensions_and_bullets_both_kinds |
 | ambiguity/challenge | Не выдумывать вес, не обходить защиту | test_ambiguous_unitless_conflicting_and_variants_stay_unknown; test_real_html_fragments_and_compound_mass_are_not_mislabelled |
 | bundle | Только полный набор, подпись «сумма комплектующих» | test_dry_run_five_cases_and_photo_fallback |
-| O5 | Оценки OFF, явная маркировка при включении | test_estimates_off_by_default_and_explicitly_labelled |
+| O5 | Оценки OFF, явная маркировка при включении | test_estimates_require_explicit_switch_after_test_approval |
 | deadline | Hung lookup не задерживает mock-доставку | test_lookup_hard_deadline_and_publication_never_waits |
 | knowledge | <=500 КБ, restart, package/net раздельно, строгие варианты | test_knowledge_size_cap_and_merge; test_knowledge_restart_cross_store_separate_kinds_and_variant_safety |
 | state | validate/load/merge, статус аудита, старые строки unmeasured | test_state_validate_restart_merge_and_weight_audit |
@@ -100,3 +102,19 @@ API и редактирование отправленных постов — д
 
 
 Уточнение измерения O4: вычисленная сумма компонентов не является измеренным net/package всего товара. weight_status для суммы source=components,kind=unknown,found=false; coverage считает derived_sum отдельно, включая старые строки с этим reason. Ни формат поста, ни кеш package/net, ни floors не меняются; regression test_derived_sum_is_not_measured_net_or_package.
+
+
+## Offline-приёмка без публикаций, 2026-11-27
+
+| Правило | Регрессия tests/test_offline_owner_rules.py |
+|---|---|
+| Owner lock сильнее ENV и public-preview flag | test_owner_gates_block_environment_and_preview; test_invalid_policy_never_grants_approval |
+| Заблокированный O5 не запрашивает даже category estimate | test_locked_o5_does_not_request_category_estimates |
+| Generic UPC не становится net/pkg и не активируется runtime | test_upc_untyped_weight_cannot_enter_runtime_cache |
+| Best Buy не угадывает причину недоступности | test_bestbuy_unavailable_label_does_not_guess_network_or_history |
+| Все пять подписей веса различимы | test_weight_display_kinds_are_exclusive (5 cases) |
+| Canary только до24ч, не в/после границы | test_canary_24_hour_window_strict (4 cases); test_preflight_crossing_deadline_prevents_attempt; test_stale_cycle_timestamp_cannot_extend_real_24_hour_window |
+| Только подтверждённая provenance | test_edit_requires_valid_measured_provenance |
+| Строго weight-line, без изменения названия/цены/URL | test_edit_changes_exact_weight_line_not_title_price_or_link |
+
+Предыдущие test_weight_edits сохраняют проверки one-attempt/restart/timeout, TTL/size cap и preflight ручных изменений. Полный suite исполняется с DRY_RUN=1 и HTTP guard, fixtures в temporary directories; реальных receipts/постов не создаётся. Линтер не подменять compileall: отдельный линтер в репозитории не настроен.

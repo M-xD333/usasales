@@ -8,8 +8,14 @@ from test_package_weight import deal,fields,NOW
 TEXT='📦 <b>Pixel 10 Pro</b>\n💰 Цена: <b>$500</b>\n⚖️ Вес: ≈ 0.3-0.8 кг (оценка по категории)\n🛒 <a href="https://www.amazon.com/dp/B012345678">Купить</a>'
 
 
+@pytest.fixture(autouse=True)
+def approved_mock_edit_fixture(monkeypatch):
+    import weight_policy
+    monkeypatch.setattr(weight_policy,'read',lambda:{'o5_owner_approved':False,'late_edit_owner_approved':True})
+
+
 def registry(tmp_path,photo=False):
-    r=E.Registry(tmp_path/E.FILE,NOW)
+    r=E.Registry(tmp_path/E.FILE,NOW,clock=lambda:NOW)
     r.observe(deal(),TEXT,{'result':{'message_id':123,'chat':{'id':-1001},**({'photo':[{}]} if photo else {})}})
     return r
 
@@ -66,7 +72,7 @@ def test_estimate_alone_and_already_package_never_edit(tmp_path):
     row['payload']=TEXT.replace(E.weight_line(TEXT),'⚖️ Вес: 1 кг (с упаковкой)')
     assert E.replacement(row,fields('2 kg')) is None
     with patch('weight_edits.os.getenv',return_value='on'):
-        assert E.mode()=='canary'
+        assert E.mode()=='off'
 
 
 def test_registry_size_cap_and_optional_capture_failure(tmp_path):

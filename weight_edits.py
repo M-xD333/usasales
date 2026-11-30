@@ -13,6 +13,7 @@ import time
 import zlib
 import requests
 import product_weight as W
+import weight_policy
 
 FILE='weight_edits.json.gz'
 MAX_BYTES=400_000
@@ -60,12 +61,19 @@ def merge_bytes(a,b,now=None):
     return compact({'version':1,'rows':rows,'canary_done':x['canary_done'] or y['canary_done']},now)
 
 
-def mode():
+def settings():
     path=Path(__file__).parent/'config'/'late_weight_edit.json'
-    try:policy=json.loads(path.read_text())
-    except (OSError,ValueError):policy={}
+    try:
+        value=json.loads(path.read_text())
+        return value if isinstance(value,dict) else {}
+    except (OSError,ValueError):return {}
+
+
+def mode():
+    if not weight_policy.late_edits_approved():return 'off'
+    policy=settings()
     selected=os.getenv('LATE_WEIGHT_EDITS',policy.get('mode','off'))
-    if selected=='on' and not policy.get('public_preview_verified'):return 'canary'
+    if selected=='on' and policy.get('public_preview_verified') is not True:return 'off'
     return selected if selected in ('off','canary','on') else 'off'
 
 
@@ -75,17 +83,25 @@ def weight_line(payload):
 
 
 def replacement(record,fields):
+    try:W.validate(fields)
+    except (ValueError,TypeError):return None
+    if hashlib.sha256(record['payload'].encode()).hexdigest()!=record.get('hash'):return None
     old=weight_line(record['payload'])
-    if not old or '(с упаковкой)' in old:return None
+    if not old or '(с упаковкой)' in old or re.search(r'<a\b|https?://',old,re.I):return None
     if not fields.get('weight_pkg_kg') and not (fields.get('weight_net_kg') and '(без упаковки)' not in old):return None
     product=copy.deepcopy(record['product']);W.apply(product,fields);W.prepare(product,estimates=False)
     status=W.status(product)
     if not status['found'] or status['kind'] not in ('pkg','net'):return None
     import html
     new='⚖️ Вес: '+html.escape(W.display_deal(product))
-    changed=record['payload'].replace(old,new,1)
+    lines=record['payload'].splitlines(keepends=True)
+    index=next(i for i,line in enumerate(lines) if line.rstrip('\r\n')==old)
+    ending=lines[index][len(old):]
+    lines[index]=new+ending
+    changed=''.join(lines)
     # The entire rest of the payload is byte-for-byte identical: prices/links cannot change.
-    if changed.replace(new,old,1)!=record['payload'] or changed==record['payload']:return None
+    restored=list(lines);restored[index]=old+ending
+    if ''.join(restored)!=record['payload'] or changed==record['payload']:return None
     plain=html.unescape(re.sub('<[^>]*>','',changed));limit=1024 if record['kind']=='photo' else 4096
     return changed if len(plain.encode('utf-16-le'))<=limit*2 else None
 
@@ -113,8 +129,9 @@ def public_unchanged(record,session=requests):
 
 
 class Registry:
-    def __init__(self,path,now=None,log=print):
+    def __init__(self,path,now=None,log=print,clock=None):
         self.path=Path(path);self.now=time.time() if now is None else now;self.log=log;self.disabled=False
+        self._clock=clock or time.time
         self.doc={'version':1,'canary_done':False,'rows':{}}
         try:
             if self.path.exists():self.doc=decode(self.path.read_bytes())
@@ -134,6 +151,7 @@ class Registry:
         finally:
             if tmp and os.path.exists(tmp):os.unlink(tmp)
     def observe(self,deal,text,receipt):
+        self.now=self._clock()
         if self.disabled:return
         result=receipt.get('result') if isinstance(receipt,dict) else None
         if not isinstance(result,dict) or type(result.get('message_id')) is not int:return
@@ -153,9 +171,14 @@ class Registry:
                 'hash':hashlib.sha256(text.encode()).hexdigest(),'product':product,'sent_at':self.now,'updated_at':self.now,'state':'pending'}
         self.save()
     def pending(self):
-        return [r for r in self.doc['rows'].values() if r['state']=='pending' and self.now-WINDOW<=r['sent_at']<=self.now]
+        now=self._clock()
+        return [r for r in self.doc['rows'].values() if r['state']=='pending' and 0<=now-r['sent_at']<WINDOW]
     def apply_ready(self,lookup,token,session=requests,selected=None,dry=False,preflight=None):
+        self.now=self._clock()
         selected=mode() if selected is None else selected
+        if selected not in ('off','canary','on'):return []
+        if not dry and selected=='on' and settings().get('public_preview_verified') is not True:return []
+        if not dry and not weight_policy.late_edits_approved():return []
         if self.disabled or selected=='off' or (selected=='canary' and self.doc['canary_done']):return []
         changes=[]
         for r in self.pending()[:10]:
@@ -165,6 +188,8 @@ class Registry:
             if not token:return changes
             check=preflight or public_unchanged
             if not check(r):continue
+            self.now=self._clock()
+            if not 0<=self.now-r['sent_at']<WINDOW:continue
             r.update(state='editing',updated_at=self.now)
             if selected=='canary':self.doc['canary_done']=True # At most ONE attempt, including ambiguous outcomes.
             if not self.save():return changes
@@ -172,6 +197,9 @@ class Registry:
             field='caption' if r['kind']=='photo' else 'text'
             payload={'chat_id':r['chat_id'],'message_id':r['message_id'],field:new,'parse_mode':'HTML'}
             if field=='text':payload['link_preview_options']={'is_disabled':False}
+            self.now=self._clock()
+            if not 0<=self.now-r['sent_at']<WINDOW:
+                r.update(state='edit_unknown',updated_at=self.now);self.save();continue
             try:
                 response=session.post('https://api.telegram.org/bot'+token+'/'+method,json=payload,timeout=(3,8))
                 ok=response.status_code==200 and response.json().get('ok') is True
