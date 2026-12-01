@@ -3,6 +3,7 @@ from unittest.mock import Mock
 import pytest
 import bot
 import sources
+import background_verification as V
 import store_links as L
 import publication_history as P
 from test_bot import NOW, cfg, entry
@@ -63,6 +64,7 @@ def test_combo_revealed_by_opaque_redirect_is_not_advertised_as_one_gpu():
     d = deal(); d.update(cat='gpu', tag='GPU', store_candidates=['https://slickdeals.net/click?u3=opaque'])
     state = {'processed': {}, 'posted': {}, 'pending': {}, 'review': []}
     sender = Mock()
+    state['verification_cache']={'version':1,'entries':{V.key(d):{'at':NOW,'status':'unknown','reason':'cached_link','link':COMBO}}}
     with patch('store_links.resolve_store_url', return_value=COMBO):
         stats, *_ = bot.process([d], state, {}, NOW, cfg(), sender, market=engine(0))
     assert stats['опубликовано'] == 1
@@ -119,6 +121,7 @@ def test_redirect_reclassification_does_not_pollute_single_component_history():
     d = deal(); d.update(cat='gpu', ident='n:gpu-only', store_candidates=['https://slickdeals.net/click?u3=opaque'])
     state = {'processed': {}, 'posted': {}, 'pending': {}, 'review': []}
     history = {}; sender = Mock()
+    state['verification_cache']={'version':1,'entries':{V.key(d):{'at':NOW,'status':'unknown','reason':'cached_link','link':COMBO}}}
     with patch('store_links.resolve_store_url', return_value=COMBO):
         stats, *_ = bot.process([d], state, history, NOW, cfg(), sender, market=engine(0))
     assert stats['опубликовано'] == 1

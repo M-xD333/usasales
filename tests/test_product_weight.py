@@ -62,9 +62,9 @@ class WeightDelivery(unittest.TestCase):
         self.assertIn('Вес: не указан',bot.build_message(d,info))
 
     def test_process_enriches_weight_and_photo_together(self):
-        d=approved();send=Mock();details=Mock();details.get.return_value={**W.from_product_fields({'weight':'1.25 kg'},d['url'],NOW),'image_url':'https://images.example.com/product.jpg'}
+        d=approved();send=Mock();details=Mock();details.cached.return_value={**W.from_product_fields({'weight':'1.25 kg'},d['url'],NOW),'image_url':'https://images.example.com/product.jpg'}
         bot.process([d],state(),{},NOW,cfg(),send,weight_reader=details)
-        self.assertTrue(details.get.called)
+        self.assertTrue(details.cached.called)
         self.assertIn('Вес: 1.25 кг',send.call_args.args[0])
         self.assertEqual(send.call_args.kwargs['photo_url'],'https://images.example.com/product.jpg')
 

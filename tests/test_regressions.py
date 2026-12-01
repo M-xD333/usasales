@@ -297,7 +297,9 @@ class AdditionalAuditRegression(unittest.TestCase):
         current=hardware('corsair.com',80)
         current['product_meta']['coupon']={'verified':True,'public':True,'amount':20,'final_price':80}
         market=M.MarketPrices({},NOW,verifier=lambda u:current);send=Mock()
-        bot.process([d],state(),{},NOW,cfg(),send,market=market)
+        import background_verification as V
+        st=state();st['verification_cache']={'version':1,'entries':{V.key(d):{'at':NOW,'status':'confirmed','reason':'parsed_store_page','link':d['url'],'product':current}}}
+        bot.process([d],st,{},NOW,cfg(),send,market=market)
         send.assert_called_once();self.assertIn('Цена: <b>$80</b>',send.call_args.args[0])
 
     def test_unknown_shipping_does_not_block_merchant(self):

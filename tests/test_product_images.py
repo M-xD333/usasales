@@ -162,11 +162,12 @@ class PhotoFixRegression(unittest.TestCase):
         plain=html.unescape(re.sub('<[^>]+>','',value['caption']))
         self.assertLessEqual(len(plain.encode('utf-16-le')),2048)
 
-    def test_process_resolves_missing_photo_from_exact_page(self):
+    def test_process_uses_ready_photo_without_resolving_page(self):
         from test_regressions import approved,state,cfg,NOW
         resolver=mock.Mock(return_value=IMAGE);send=mock.Mock()
-        bot.process([approved()],state(),{},NOW,cfg(),send,image_resolver=resolver)
-        resolver.assert_called_once_with('https://www.amazon.com/dp/B012345678')
+        d=approved();d['image_url']=IMAGE
+        bot.process([d],state(),{},NOW,cfg(),send,image_resolver=resolver)
+        resolver.assert_not_called()
         self.assertEqual(send.call_args.kwargs['photo_url'],IMAGE)
 
     def test_photo_server_error_retries_photo_without_text_duplicate(self):

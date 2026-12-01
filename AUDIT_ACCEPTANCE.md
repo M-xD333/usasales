@@ -1,5 +1,9 @@
 # Приёмка исправлений аудита usasales
 
+## Шаг 5: только локальные проверки до send, RULES_VERSION=14/PARSER_VERSION=11
+process не вызывает prepare/verify/compare, HTTP image resolver или сетевой redirect resolver. Вес — Lookup.cached, URL — только явная локальная ссылка/кеш; неоднозначная цена — только уже готовая cached product. Неизвестная ссылка остаётся в очереди. Сбор исходных RSS/каталогов по-прежнему сетевой; запрет относится к проверке перед отправкой конкретного оффера. После всех отправок background_verification.run запускает один deadline-limited child <=8s, собирает только market/cache поля (не delivery facts), сохраняет unknown при 403/timeout. Store/peer наблюдения попадают в price DB. Verification_cache validate/load/merge/restart; испорченный optional cache отбрасывается без сброса floors. Старый кеш страницы не доказывает противоречие новой горячей цене. Best Buy: только /site/<slug>/<digits>.p, /site/reviews и /product отвергаются; SKU/URL не выводить и не угадывать. O5/late-edit OFF, никаких новых периодических задач или publishing run.
+
+
 ## Шаг 4: price DB, RULES_VERSION=13
 price_db.Database + GitShards: plain JSON по hash-prefix/product/date, ring90d, старше30d weekly, raw cap8MB и <=64KB/shard, evict stale>180d затем least-observed. n — уникальные store+observation-day события; RSS replay использует исходный publication day, несколько feed не увеличивают n, store/peer одного дня не удваиваются. Сохраняются значения событий при weekly compaction, иначе медиана была бы ложной. Baseline предпочитает реальные store_page/peer, только затем biased deal_feed. Условия, expired/out-of-stock и promo-kind изолированы. Наблюдаются и удержанные предложения; новая БД не переносит/не очищает checkpoint/floors. Batch flush после отправок, одинаковые наблюдения не пишут файлы. Snapshot/load/semantic merge/recovery и Git deletion соблюдают cap. При недоступности БД публикация продолжается без её истории. O5/late-edit OFF.
 
