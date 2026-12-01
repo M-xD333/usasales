@@ -74,3 +74,40 @@ def test_invalid_optional_cache_preserves_delivery_facts():
     C.validate_state(s)
     assert s['posted']=={'known':123} and s['verification_cache']==V.empty()
     assert V.merge({'broken':True},V.empty(),NOW)==V.empty()
+
+
+def test_worker_ignoring_term_is_still_killed_within_budget():
+    def stubborn(url):
+        import signal
+        signal.signal(signal.SIGTERM,signal.SIG_IGN)
+        while True:
+            try:time.sleep(.01)
+            except BaseException:pass
+    d=approved();s=state();market=M.MarketPrices(s,NOW,verifier=stubborn)
+    start=time.monotonic();V.run([d],s,market,NOW,budget=.05)
+    assert time.monotonic()-start<.8
+    assert V.cached(s['verification_cache'],d,NOW)['status']=='unknown'
+
+
+def test_cache_cap_does_not_starve_targets_beyond_first_sixty_four(tmp_path):
+    events=tmp_path/'visited'
+    def verifier(url):
+        with events.open('a') as f:f.write(url+'\n')
+        return None
+    deals=[]
+    for i in range(100):
+        d=approved();d.update(url='https://www.amazon.com/dp/B'+str(i).zfill(9),id=str(i));deals.append(d)
+    s=state()
+    for i in range(10):
+        now=NOW+i*601;market=M.MarketPrices(s,now,verifier=verifier)
+        V.run(deals,s,market,now,budget=.3,log=lambda *_:None)
+    assert len(set(events.read_text().splitlines()))==80
+    assert len(s['verification_cache']['entries'])<=64
+
+
+def test_opaque_link_cache_never_reused_for_different_variant():
+    d=approved('Google Pixel 10 Pro 256GB Obsidian Unlocked $500')
+    d.update(url='https://slickdeals.net/f/opaque',store_candidates=[])
+    c=V.empty();c['entries'][V.key(d)]={'at':NOW,'status':'unknown','reason':'link_only','link':'https://www.amazon.com/dp/B012345678'}
+    other=dict(d,title='Google Pixel 10 Pro 128GB Jade Unlocked $500',name='Google Pixel 10 Pro 128GB Jade Unlocked')
+    assert not V.cached(c,other,NOW)

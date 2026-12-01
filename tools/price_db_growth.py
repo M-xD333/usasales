@@ -57,7 +57,7 @@ def replay(path,stress_days=0):
         if stress_days:
             root=Path(tmp)
             def git(*args):subprocess.run(['git',*args],cwd=root,check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
-            git('init','-q');git('config','user.name','Storage benchmark');git('config','user.email','benchmark@example.invalid')
+            git('init','-q');git('config','gc.auto','0');git('config','gc.autoDetach','false');git('config','user.name','Storage benchmark');git('config','user.email','benchmark@example.invalid')
             git('add','prices');git('commit','-qm','temporary sizing baseline');git('gc','--prune=now','--quiet')
             before=sum(p.stat().st_size for p in (root/'.git/objects').rglob('*') if p.is_file())
             db.now+=86400

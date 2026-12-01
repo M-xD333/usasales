@@ -12,14 +12,17 @@ def test_direct_catalog_small_dollar_savings_never_publish(saving,category):
     d.update(cat=category,original=10+saving,original_kind='was')
     ok,info=assess(d)
     assert not ok and not info['final']
-    assert 'прямой каталог' in info['reason']
+    assert info.get('small_saving') or 'прямой каталог' in info['reason']
 
 
 def test_percent_and_dollar_threshold_both_required_and_msrp_is_not_baseline():
     d=offer('Corsair SSD $195 (was $200)','merchant')
     assert not assess(d)[0]
     d=offer('Corsair SSD $100 (MSRP $200)','merchant')
-    assert not assess(d)[0]
+    ok,info=assess(d)
+    assert ok and info['basis']['base_amount'] is None
+    assert 'MSRP' in bot.build_message(d,info) and '%' not in bot.build_message(d,info)
+    assert not assess(d,3,100)[0]
     d=offer('Corsair SSD $100 (was $200)','merchant')
     assert assess(d)[0]
     d=offer('Corsair SSD $100','merchant')

@@ -28,13 +28,27 @@ def product_key(deal):
     corroboration; fuzzy title matching never merges an unknown variant.
     """
     import discount_basis as B
-    if deal.get('cat') == 'combo':
+    import product_weight as W
+    if W.bundle(deal):
         import store_links
         ids={store_links.newegg_combo_id(u) for u in [deal.get('url'),*deal.get('store_candidates',[])]}
         ids.discard(None)
-        return hashlib.sha256(('combo:'+next(iter(ids))+'|'+deal.get('cond','unknown')).encode()).hexdigest() if len(ids)==1 else None
+        if len(ids)==1:return hashlib.sha256(('combo:'+next(iter(ids))+'|'+deal.get('cond','unknown')).encode()).hexdigest()
+        targets={store_links.unwrap(u) for u in [deal.get('url'),*deal.get('store_candidates',[])]}-{None,''}
+        import market_prices as M
+        if len(targets)==1:
+            target=next(iter(targets))
+            if M.shop(target) in ('amazon.com','newegg.com','bestbuy.com'):
+                return hashlib.sha256(json.dumps(['bundle',M.canonical_url(target),B.variant_signature(deal)],sort_keys=True).encode()).hexdigest()
+        return None
     key = B.exact_key(deal)
     if key:return key
+    if deal.get('cat') in ('phone','pixel','tablet'):
+        sig=B.variant_signature(deal)
+        if not all(sig[k] for k in ('capacity','color','network')):return None
+    asin=deal.get('asin')
+    if isinstance(asin,str) and re.fullmatch(r'[A-Z0-9]{10}',asin,re.I):
+        return hashlib.sha256(json.dumps(['asin:'+asin.upper(),B.variant_signature(deal)],sort_keys=True).encode()).hexdigest()
     name = re.sub(r'[^a-z0-9]+',' ',deal.get('name','').lower()).strip()
     if len(name.split()) < 3 or not re.search(r'\d',name):return None
     return hashlib.sha256((name+'|'+deal.get('cond','unknown')).encode()).hexdigest()
@@ -120,8 +134,10 @@ class Policy:
 
     def choose(self,deal,info,history):
         basis=info.get('basis',{})
-        if info.get('final') or basis.get('level')=='C' or info.get('extreme_claim'):
-            return None,'tier_b: противоречие/экстремальная цена/непригодность'
+        if info.get('final'):return None,info.get('reason') or 'tier_b: предложение непригодно'
+        if basis.get('level')=='C':return None,'tier_b: противоречивые данные'
+        if info.get('extreme_claim'):return None,'tier_b: заявленная скидка больше 85%'
+        if info.get('small_saving'):return None,'tier_b: экономия не больше $10'
         f=family(deal['source_id']);rec=self.state['families'].setdefault(f,{'scores':[],'hold_until':0,'retry':False,'updated_at':self.now})
         if rec['hold_until']>self.now:return None,'tier_b: источник на hold'
         if rec['hold_until'] and not rec.get('retry'):
@@ -131,7 +147,9 @@ class Policy:
         reservations=list(self.state['reservations'].values())
         cap=max(1,self.hour_cap//2) if rec.get('retry') else self.hour_cap
         daily=max(1,self.day_cap//2) if rec.get('retry') else self.day_cap
-        if len(reservations)>=daily:return None,'tier_b: дневной лимит'
+        if len(reservations)>=self.day_cap:return None,'tier_b: общий дневной лимит'
+        if rec.get('retry') and sum(r['family']==f for r in reservations)>=daily:
+            return None,'tier_b: половинный дневной лимит семьи'
         if sum(r['family']==f and self.now-r['at']<3600 for r in reservations)>=cap:
             return None,'tier_b: часовой лимит семьи'
         rule='a' if info.get('_threshold_ok') else None
@@ -144,7 +162,7 @@ class Policy:
 
     def reserve(self,deal,rule):
         key=product_key(deal);f=family(deal['source_id'])
-        rid=hashlib.sha256((str(self.now)+'|'+deal['id']+'|'+str(deal['price'])).encode()).hexdigest()
+        rid=hashlib.sha256(json.dumps([self.now,f,key,deal.get('ident'),deal['id'],deal['price']]).encode()).hexdigest()
         record={'at':self.now,'family':f,'key':key,'price':deal['price'],'rule':rule}
         self.state['reservations'][rid]=record
         return rid
@@ -161,7 +179,8 @@ class Policy:
         comparable=history.get('median') if history.get('n',0)>=3 else None
         if not _num(comparable) and basis.get('base_kind') in ('peer','store_page'):
             comparable=basis.get('base_amount')
-        if not _num(comparable) and basis.get('level')!='C':return
+        confirmed_only=basis.get('level')=='E4' and bool(info.get('facts',{}).get('store_page'))
+        if not _num(comparable) and basis.get('level')!='C' and not confirmed_only:return
         for rid,r in list(self.state['audits'].items()):
             if r['key']!=key or not 0<self.now-r['at']<=72*3600:continue
             result=('bad' if basis.get('level')=='C' or (_num(comparable) and r['price']>comparable*1.05)

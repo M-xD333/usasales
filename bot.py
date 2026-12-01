@@ -56,8 +56,8 @@ RULES.update(gadget_categories.RULES)
 DEFAULT_RULE = (30, 20)
 INFLATE_FACTOR = 3.0    # заявленная «старая» цена > 3× медианы наших наблюдений = подозрительна
 MAX_SANE_DISCOUNT = 85  # скидка больше — скорее ошибка разбора
-RULES_VERSION = 14
-PARSER_VERSION = 11
+RULES_VERSION = 15
+PARSER_VERSION = 12
 
 
 def env_int(name, default):
@@ -119,11 +119,13 @@ def parse_prices(text):
         r["issue"] = "price_range"
         return r
 
-    cands, origs, offs = [], [], []
+    cands, origs, offs, rates = [], [], [], []
     for v, s, e in amts:
-        before, after = text[max(0, s - 16):s], text[e:e + 8]
+        before, after = text[max(0, s - 16):s], text[e:e + 24]
         m = ORIG_MARK.search(before)
-        if m:
+        if re.match(r'^\s*(?:/(?:mo|month)\b|per month\b)',after,re.I):
+            rates.append(v)
+        elif m:
             kind = "MSRP" if m.group(1).lower().startswith(("msrp", "list")) else "was"
             origs.append((v, kind))
         elif re.match(r"^\s*off\b", after, re.I):
@@ -131,7 +133,7 @@ def parse_prices(text):
         else:
             cands.append((v, s))
     if not cands:
-        r["issue"] = "no_price"
+        r["issue"] = "installment_price" if rates else "no_price"
         return r
     if QUALIFIER.search(text[max(0, cands[0][1] - 16):cands[0][1]]):
         r["issue"] = "price_from"
@@ -176,9 +178,9 @@ def parse_prices(text):
             p = int(pm.group(1) or pm.group(2))
             if 0 < p < 95:
                 r["original"], r["original_kind"] = price / (1 - p / 100), "derived"
-    if MEMBERSHIP_RX.search(text):
+    if MEMBERSHIP_RX.search(market_prices.condition_text(text)):
         r["flags"].add("membership")
-    if CASHBACK_RX.search(text):
+    if CASHBACK_RX.search(market_prices.condition_text(text)):
         r["flags"].add("cashback")
     if FREESHIP_RX.search(text):
         r["flags"].add("free_shipping")
@@ -433,7 +435,7 @@ def assess(d, stats, cfg, now, market_evidence=None, aggregator_price=False):
 
     if not d["publish"]:
         return no("источник только для наблюдений", True)
-    if d["cat"] in ("pixel","phone") and "conditional_phone_price" in d["flags"]:
+    if d["cat"] in ("pixel","phone") and ("conditional_phone_price" in d["flags"] or market_prices.conditional_phone(d.get("title",""))):
         return no("цена телефона зависит от trade-in, тарифа или рассрочки", True)
     if d["price"] is None:
         return no(f"цена не определена ({d['issue']})", True)
@@ -456,11 +458,35 @@ def assess(d, stats, cfg, now, market_evidence=None, aggregator_price=False):
         info.update(median_pct=basis['pct'], new_low_obs=d['price'] < stats['min'])
     info.update(pct=basis['pct'] or 0, sav=basis['saving'] or 0,
                 claim_bad=basis['level'] == 'C', priority_verification=evidence['extreme_claim'])
+    reductions=[basis['saving']] if basis['saving'] is not None else []
+    if stats.get('n',0)>=3 and discount_basis.positive(stats.get('median')):
+        reductions.append(stats['median']-d['price'])
+    if discount_basis.positive(d.get('original')) and d.get('original_kind')!='MSRP':
+        reductions.append(d['original']-d['price'])
+    positive_reductions=[v for v in reductions if v>0]
+    if basis['level']!='C' and positive_reductions and max(round(v,2) for v in positive_reductions)<=10:
+        info['small_saving']=True
+        return no('экономия не больше $10: неинтересное предложение')
     if d['trust'] == 'merchant':
         min_pct, min_sav = cfg['rules'].get(d['cat'], DEFAULT_RULE)
         min_sav = max(15, min_sav)
-        if basis['level'] != 'C' and basis['pct'] is not None and basis['pct'] >= min_pct and basis['saving'] >= min_sav:
+        if basis['level'] != 'C' and basis['pct'] is not None and basis['pct']+1e-9 >= min_pct and basis['saving']+1e-9 >= min_sav:
             return True, info
+        actual_bases=[]
+        if stats.get('n',0)>=3 and discount_basis.positive(stats.get('median')):actual_bases.append(stats['median'])
+        quotes=info['facts']['peer_quotes']
+        if quotes:actual_bases.append(min(q['value'] for q in quotes))
+        if any(base>d['price'] and (base-d['price'])/base*100+1e-9>=min_pct and base-d['price']+1e-9>=min_sav for base in actual_bases):
+            return True,info  # A bad seller reference must not discard a real measured reduction.
+        # A cold first-party reference can signal a large offer, but is never
+        # a market baseline or a confirmed percentage in the message.
+        orig=d.get('original')
+        if (d.get('original_kind')=='MSRP' and discount_basis.positive(orig) and orig>d['price']
+                and stats.get('n',0)<3 and not info['facts']['peer_quotes'] and d['cat']!='combo'
+                and market_prices.purchase_conditions(d)['eligible']
+                and (orig-d['price'])/orig*100+1e-9>=min_pct and orig-d['price']+1e-9>=min_sav):
+            info['reason']='крупное заявленное снижение от MSRP; рыночная скидка не подтверждена'
+            return True,info
         return no(f'прямой каталог: нужна скидка не менее {min_pct:g}% и ${min_sav:g}; обычная цена и экономия $5–10 не публикуются')
     if d['trust'] in discount_basis.TRUSTED:
         return True, info
@@ -469,7 +495,7 @@ def assess(d, stats, cfg, now, market_evidence=None, aggregator_price=False):
     if evidence['extreme_claim']:
         return no('экстремальная скидка: требуется подтверждение цены')
     min_pct, min_sav = cfg['rules'].get(d['cat'], DEFAULT_RULE)
-    if basis['pct'] is not None and basis['pct'] >= min_pct and basis['saving'] >= min_sav:
+    if basis['pct'] is not None and basis['pct']+1e-9 >= min_pct and basis['saving']+1e-9 >= min_sav:
         return True, info
     return no(f"нет достаточного основания для unvetted (уровень {basis['level']})")
 
@@ -486,9 +512,13 @@ def safe_url(u):
 
 def build_message(d, info):
     e = html.escape
-    name = d["name"] if len(d["name"]) <= 180 else d["name"][:177] + "…"
+    clean_name = re.sub(r'\(?\b(?:save\s+)?\d{1,2}(?:\.\d+)?\s*%\s*(?:off|discount)\)?', '', d['name'], flags=re.I)
+    clean_name = re.sub(r'[-−]\s*\d{1,2}(?:\.\d+)?\s*%', '', clean_name)
+    clean_name = re.sub(r'\(?\b(?:was|reg(?:ular)?\.?|msrp|list(?: price)?|orig(?:inal)?|retail|normally|usually)\s*:?\s*\$[\d,.]+\)?', '', clean_name, flags=re.I)
+    clean_name = ' '.join(clean_name.split()).strip(' |,;') or d['cat'].upper()
+    name = clean_name if len(clean_name)<=180 else clean_name[:177]+'…'
     lines = [f"📦 <b>[{e(d['tag'] or d['cat'].upper())}] {e(name)}</b>", ""]
-    price_label = "Цена комплекта" if d["cat"] == "combo" else "Цена"
+    price_label = "Цена комплекта" if product_weight.bundle(d) else "Цена"
     price_line = f"💰 {price_label}: <b>{fmt_price(d['price'])}</b>"
     if d["price_kind"] == "coupon":
         price_line += " (с купоном)"
@@ -506,7 +536,7 @@ def build_message(d, info):
             lines.append('MSRP: ' + fmt_price(basis['msrp']))
         if info.get('extreme_claim') and d['trust'] in discount_basis.TRUSTED:
             lines.append('⚠️ Возможна ошибка цены, может быстро исчезнуть')
-    if d['cat'] == 'combo':
+    if product_weight.bundle(d):
         lines.append('📦 Цена за весь комплект; состав и наличие уточняйте по ссылке')
     if info.get('aggregator_unverified'):
         store_label='Best Buy' if market_prices.shop(d.get('url'))=='bestbuy.com' else 'Newegg'
@@ -537,11 +567,11 @@ def build_message(d, info):
     if "cashback" in d["flags"]:
         lines.append("ℹ️ Часть выгоды — кэшбэк/подарочная карта/ребейт")
     extra_benefits = [label for rx, label in (
-        (r'\bsubscription\b', 'нужна подписка'),
+        (r'\b(?:subscriptions?|subscribe)\b', 'нужна подписка'),
         (r'\bapp[ -]only\b', 'цена только в приложении'),
-        (r'\binstallments?\b|bill credits?|/mo\b', 'рассрочка/кредиты оператора'),
+        (r'\binstallments?\b|bill credits?|/(?:mo|month)\b', 'рассрочка/кредиты оператора'),
         (r'\btrade[ -]?in\b', 'trade-in'),
-    ) if re.search(rx, d.get('title',''), re.I)]
+    ) if re.search(rx, market_prices.condition_text(d.get('title','')), re.I)]
     if not market_prices.conditional_phone(d.get('title','')):
         extra_benefits = [x for x in extra_benefits if x != 'trade-in']
     if extra_benefits:
@@ -722,6 +752,13 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
     verification_cache = state.setdefault('verification_cache',verification.empty())
     assessments = state.setdefault('assessment_cache', {})
     deals = offer_queue.merge_latest(deals, state.setdefault('pending', {}))
+    for d in deals:
+        new_cat=classify(d['title'],d.get('tag',''))
+        if d['cat'] in ('other','review','networking') and new_cat not in ('other','review'):
+            d['cat']=new_cat
+        cached_link=verification.cached(verification_cache,d,now).get('link')
+        kit=store_links.newegg_combo_id(verification.local_link(d) or cached_link)
+        if kit:d.update(cat='combo',tag='COMBO',store='Newegg',ident='newegg-combo:'+kit)
     deals = offer_queue.prioritize(deals)
     tier = tier_b.Policy(state.setdefault('tier_b',tier_b.empty()),now,hour_cap=cfg.get('tier_b_hour_cap',3),day_cap=cfg.get('tier_b_day_cap',12),log=log)
     for candidate in deals:

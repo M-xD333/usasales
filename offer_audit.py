@@ -24,6 +24,14 @@ LIMITS = {'id':64,'listing':64,'key':80,'source':64,'store':64,'store_basis':12,
           'category':32,'title':160,'decision':32,'reason':240,'was_kind':16,'trust':16}
 
 
+def material_evidence(value):
+    """Refresh times/display ages are not new price/decision events."""
+    if isinstance(value,dict):
+        return {k:material_evidence(v) for k,v in value.items() if k not in ('observed_at','label_ru')}
+    if isinstance(value,list):return [material_evidence(v) for v in value]
+    return value
+
+
 def number(v):
     return isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v)
 
@@ -134,7 +142,7 @@ class Ledger:
             listing=hashlib.sha256((source+'\0'+item).encode()).hexdigest()
             # Resolve to a public product key only when the primary URL is actually known.
             url=M.canonical_url(d.get('url'))
-            asin=d.get('asin')
+            asin=None if W.bundle(d) else d.get('asin')
             key=('asin:'+asin.upper()) if isinstance(asin,str) and len(asin)==10 else (
                  'url:'+hashlib.sha256(url.encode()).hexdigest() if url else 'listing:'+listing)
             candidates = {M.canonical_url(store_links.unwrap(u)) for u in d.get('store_candidates', []) if isinstance(u,str)}
@@ -177,9 +185,12 @@ class Ledger:
                     if row['decision']=='evaluating':row=dict(row,decision='interrupted',reason='assessment did not finish')
                     k=(row['listing'],int(row['ts']//86400))
                     prev=last.get(k)
-                    fields=('key','category','price','was','decision','reason','rules_version','store','store_basis','weight_status','discount_evidence')
-                    if prev and row['decision'] not in ('published','sending','delivery_unknown') and all(prev.get(f)==row.get(f) for f in fields):
+                    fields=('key','candidate_key','category','title','price','was','was_kind','trust','decision','reason','rules_version','store','store_basis','weight_status','tier_b','tier_b_rule')
+                    same_evidence=(not prev or not prev.get('discount_evidence') or not row.get('discount_evidence')
+                                   or material_evidence(prev['discount_evidence'])==material_evidence(row['discount_evidence']))
+                    if prev and same_evidence and row['decision'] not in ('published','sending','delivery_unknown','policy_switch') and all(prev.get(f)==row.get(f) for f in fields):
                         prev['last_ts']=max(prev['last_ts'],row['last_ts']);prev['seen_ts']=row['seen_ts']
+                        if row.get('discount_evidence'):prev['discount_evidence']=row['discount_evidence']
                     else:out.append(row);last[k]=row
                 rows={r['id']:r for r in out}
             doc=dict(self.doc,rows=list(rows.values()));doc,data=compact(doc,self.now)

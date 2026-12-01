@@ -17,7 +17,7 @@ RETAIL_SELLERS = {"amazon.com": {"amazon.com", "amazon"},
                   "walmart.com": {"walmart", "walmart.com"},
                   "bhphotovideo.com": {"b&h", "b&h photo", "b&h photo video"}}
 CONDITIONAL = re.compile(
-    r"trade[ -]?in|bill credits?|/mo\b|per month|activation|new line|port[ -]?in|"
+    r"trade[ -]?in|bill credits?|/(?:mo|month)\b|per month|activation|new line|port[ -]?in|"
     r"with .{0,30}plan|members? only|membership|prime members?|cashback|rebate|"
     r"gift card|open[ -]?box|refurbished|renewed|\bused\b|bundle", re.I)
 
@@ -77,18 +77,24 @@ def mpn_key(meta):
     return None
 
 
+def condition_text(text):
+    terms=r'(?:trade[ -]?in|activation|new line|port[ -]?in|subscriptions?|membership|rebate|cash ?back|gift[ -]?card)'
+    text=re.sub(r'\b(?:no|without)\s+(?:a\s+)?'+terms+r'(?:\s+(?:is\s+)?(?:required|needed|necessary))?', '', text, flags=re.I)
+    text=re.sub(r'\b'+terms+r'\s+(?:is\s+)?not\s+required\b', '', text, flags=re.I)
+    return re.sub(r'\b(?:subscription|membership)-free\b','',text,flags=re.I)
+
+
 def conditional_phone(text):
-    text = re.sub(r"\b(?:no|without)\s+(?:a\s+)?(?:trade[ -]?in|activation|new line|port[ -]?in)(?:\s+(?:is\s+)?(?:required|needed|necessary))?", "", text, flags=re.I)
-    text = re.sub(r"\b(?:trade[ -]?in|activation)\s+(?:is\s+)?not\s+required\b", "", text, flags=re.I)
-    return bool(re.search(r"trade[ -]?in|bill credits?|/mo\b|per month|activation|new line|port[ -]?in|with .{0,30}plan", text, re.I))
+    text=condition_text(text)
+    return bool(re.search(r'trade[ -]?in|bill credits?|/(?:mo|month)\b|per month|activation|new line|port[ -]?in|with .{0,30}plan', text, re.I))
 
 
 def purchase_conditions(deal):
     """Eligibility is distinct from identity; a coupon never removes an MPN."""
-    text = deal.get("title", "")
+    text = condition_text(deal.get("title", ""))
     if conditional_phone(text) or set(deal.get("flags", [])) - {"free_shipping"}:
         return {"eligible": False, "reason": "условия покупки не подтверждены"}
-    if re.search(r"members? only|membership|cashback|rebate|gift card", text, re.I):
+    if re.search(r"members? only|membership|cash ?back|rebate|gift[ -]?card|subscri(?:ptions?|be)|app[ -]only", text, re.I):
         return {"eligible": False, "reason": "условная цена"}
     if re.search(r'\bbundle\b', text, re.I) and not (
             deal.get('cat') == 'combo' and store_links.newegg_combo_id(newegg_aggregator_url(deal))):
@@ -111,7 +117,8 @@ def product_identity(deal):
     """No fuzzy title similarity. Pixel fallback requires the full retail variant."""
     meta = deal.get("product_meta") or {}
     text = deal.get("title", "")
-    if deal.get("cat") == "combo":
+    import product_weight as W
+    if W.bundle(deal):
         return None  # Component identifiers do not identify a complete bundle.
     if deal.get("cat") == "pixel":
         # A phone with an unspecified carrier must not be compared with unlocked stock.
