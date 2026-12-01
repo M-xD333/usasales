@@ -59,10 +59,10 @@ def test_curated_unreadable_card_is_attributed():
     assert 'Цена из агрегатора, не проверена на странице Newegg' in sender.call_args.args[0]
 
 
-def test_unvetted_requires_comparison_even_with_claimed_discount():
+def test_unvetted_threshold_claim_uses_tier_b_rule_a_without_network_comparison():
     stats, sender = publish(candidate(), engine(0))
-    assert stats['опубликовано'] == 0
-    sender.assert_not_called()
+    assert stats['опубликовано'] == 1
+    sender.assert_called_once()
 
 
 def test_community_missing_votes_and_extreme_curated_allowed():

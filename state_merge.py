@@ -43,6 +43,9 @@ def merge_state(remote, local):
         out['market_prices'] = market
     if remote.get('maintenance') or local.get('maintenance'):
         out['maintenance'] = max((remote.get('maintenance', {}), local.get('maintenance', {})), key=lambda v:v.get('compacted_at', 0))
+    if 'tier_b' in remote or 'tier_b' in local:
+        import tier_b,time
+        out['tier_b']=tier_b.merge(remote.get('tier_b',tier_b.empty()),local.get('tier_b',tier_b.empty()),time.time())
     cache_retention.compact(out)
     Q.bound_pending(out['pending'])
     return C.validate_state(out)

@@ -2,6 +2,7 @@
 """US deals -> Telegram (текстовые публикации, запуск из GitHub Actions)."""
 import html
 import discount_basis
+import tier_b
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import copy
@@ -53,7 +54,7 @@ RULES.update(gadget_categories.RULES)
 DEFAULT_RULE = (30, 20)
 INFLATE_FACTOR = 3.0    # заявленная «старая» цена > 3× медианы наших наблюдений = подозрительна
 MAX_SANE_DISCOUNT = 85  # скидка больше — скорее ошибка разбора
-RULES_VERSION = 11
+RULES_VERSION = 12
 PARSER_VERSION = 10
 
 
@@ -82,6 +83,8 @@ def get_cfg():
         "hist_days": env_int("HIST_DAYS", 90),
         "dup_hours": env_int("DUP_WINDOW_HOURS", 24),
         "rules": rules,
+        "tier_b_hour_cap": env_int("TIER_B_HOUR_CAP",3),
+        "tier_b_day_cap": env_int("TIER_B_DAY_CAP",12),
     }
 
 
@@ -717,6 +720,10 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
     assessments = state.setdefault('assessment_cache', {})
     deals = offer_queue.merge_latest(deals, state.setdefault('pending', {}))
     deals = offer_queue.prioritize(deals)
+    tier = tier_b.Policy(state.setdefault('tier_b',tier_b.empty()),now,hour_cap=cfg.get('tier_b_hour_cap',3),day_cap=cfg.get('tier_b_day_cap',12),log=log)
+    for candidate in deals:
+        if offer_queue.history_eligible(candidate,now,cfg['max_age_h']) and candidate['cat'] not in ('other','review'):
+            tier.observe(candidate)
     pending = {offer_queue.pkey(d): d for d in deals}
     state['pending'] = pending
     for d in deals:
@@ -785,6 +792,7 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
                 defer(d, key, reason, 300)
             continue
         samples = hist.setdefault(hist_key(d), [])
+        earlier_stats = hist_stats(samples, now, cfg['hist_days'])
         stats_h = hist_stats(samples, now, cfg['hist_days'], exclude_pid=None if d['trust'] == 'merchant' else d['id'])
         identity, peers, page = discount_basis.cached_inputs(market, d, now)
         stats_h.update(cached_peers=peers, cached_store_page=page)
@@ -797,45 +805,18 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
         aggregator_url = market_prices.aggregator_store_url(d)
         if aggregator_url and d['trust'] in discount_basis.TRUSTED and d.get('price_origin') == 'feed':
             info['aggregator_unverified'] = True
-        if aggregator_url and d['trust'] not in ('curated', 'community') and not info['final']:
-            ok = False  # Unvetted feeds always require two independent competing stores.
-        needs_confirmation = d['trust'] not in discount_basis.TRUSTED and (info['priority_verification'] or d.get('price_kind') in ('coupon', 'code'))
-        if market and not info['final'] and needs_confirmation:
-            verified = market.verify_offer(d, force_refresh=True)
-            if not verified:
-                ok = False
-                info['reason'] = 'приоритетная проверка: текущая итоговая цена или условия ещё не подтверждены'
-            elif info['priority_verification'] and info['claimed'] and not info['claim_bad']:
-                min_pct, min_sav = cfg['rules'].get(d['cat'], DEFAULT_RULE)
-                ok = info['pct'] >= min_pct and info['sav'] >= min_sav
-                if ok:
-                    info['verified_offer'] = verified
-            elif ok:
-                info['verified_offer'] = verified
-        if market and aggregator_url and d['trust'] not in discount_basis.TRUSTED and not info['final']:
-            pinned = dict(d, url=aggregator_url, store_candidates=[])
-            checked = market.verify_offer(pinned)
-            if checked:
-                info['verified_offer'] = checked
-            elif market.raw_verified.get(aggregator_url) is not None:
-                ok = False
-                info['reason'] = 'карточка '+('Best Buy' if market_prices.shop(aggregator_url)=='bestbuy.com' else 'Newegg')+' не подтверждает цену или условия'
-            elif d['trust'] in ('curated', 'community') and market_prices.aggregator_conditions(d)['eligible']:
-                ok, info = assess(d, stats_h, cfg, now, aggregator_price=True)
-                info['aggregator_unverified'] = True
-        community_blocked = (aggregator_url and d['trust'] == 'community' and
-                             (d['community_score'] is None or d['community_score'] <
-                              cfg['min_score'] * (2 if d['cat'] == 'combo' else 1)))
-        if market and not ok and d['trust'] not in discount_basis.TRUSTED and not info['final'] and not info['priority_verification'] and not info['claim_bad'] and not community_blocked:
-            evidence, reason = market.compare(d, *cfg['rules'].get(d['cat'], DEFAULT_RULE))
-            if evidence:
-                ok = True
-                info['market'] = evidence
-                info['status'] = 'supported'
-                info['verified_offer'] = {'url': evidence['candidate_url']}
-                info['aggregator_unverified'] = evidence.get('candidate_unverified', False)
-            else:
-                info['reason'] = (info['reason'] + '; сравнение магазинов: ' + reason).strip('; ')
+        tier.audit(d,info,stats_h)
+        tier_rule = None
+        if d['trust']=='unvetted' and not info['final']:
+            info['_threshold_ok']=ok
+            tier_rule,reason=tier.choose(d,info,earlier_stats)
+            ok=bool(tier_rule)
+            info['reason']=reason
+            info['tier_b_rule']=tier_rule
+            if aggregator_url and ok:info['aggregator_unverified']=True
+        for family,event in tier.events:
+            emit(dict(d,id=d['id']+'#policy:'+family+':'+str(now)),'policy_switch',family+': '+event)
+        tier.events.clear()
         assessments[offer_queue.listing_key(d)] = {'revision': q['revision'], 'rules_version': RULES_VERSION,
             'parser_version': PARSER_VERSION, 'reason': info['reason'], 'status': info['status'], 'at': now}
         dk = dup_key(d)
@@ -891,13 +872,17 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
                 if offer_queue.history_eligible(d, now, cfg['max_age_h']):
                     add_sample(hist.setdefault(hist_key(d), []), d, now)
             if d.get('price_origin') == 'feed':
-                combo_ok, combo_info = assess(d, hist_stats(hist.get(hist_key(d), []), now, cfg['hist_days']),
-                                             cfg, now, aggregator_price=True)
-                if (not combo_ok or d['trust'] not in ('curated', 'community') or
-                        not market_prices.aggregator_conditions(d)['eligible']):
-                    defer(d, key, combo_info['reason'] or 'комплект: требуется подтверждение состава и полной цены')
+                combo_stats = hist_stats([s for s in hist.get(hist_key(d),[]) if s[0]<now],now,cfg['hist_days'])
+                combo_ok, combo_info = assess(d,combo_stats,cfg,now,aggregator_price=True)
+                if d['trust']=='unvetted':
+                    tier.observe(d)
+                    combo_info['_threshold_ok']=combo_ok
+                    tier_rule,combo_info['reason']=tier.choose(d,combo_info,combo_stats)
+                    combo_ok=bool(tier_rule)
+                if not combo_ok or not market_prices.aggregator_conditions(d)['eligible']:
+                    defer(d,key,combo_info['reason'] or 'комплект: требуется подтверждение состава и полной цены')
                     continue
-                info = dict(combo_info, aggregator_unverified=True)
+                info=dict(combo_info,aggregator_unverified=True,tier_b_rule=tier_rule)
         previous = publication_history.seen(state, d, dk)
         if previous:
             publication_history.remember(state, d, previous['at'], previous['lowest_cents'])
@@ -915,8 +900,13 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
         product_weight.prepare(d)
         if not dry and image_resolver and not product_images.image_url(d.get('image_url')):
             d['image_url'] = image_resolver(direct)
+        if not dry and ledger is not None and hasattr(ledger,'set_evidence'):
+            try:ledger.set_evidence(d,info)
+            except (ValueError,TypeError):log('[AUDIT] optional final basis unavailable')
         msg = build_message(d, info)
+        tier_rid = tier.reserve(d,tier_rule) if tier_rule else None
         if dry:
+            if tier_rid:tier.published_offer(tier_rid)
             log(msg + '\nВ магазин: ' + direct + '\n' + '=' * 40)
             stats['опубликовано'] += 1
             continue
@@ -926,6 +916,7 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
         try:
             receipt = send(msg, store_url=direct, photo_url=product_images.image_url(d.get('image_url')))
         except TelegramError as ex:
+            if tier_rid and not ex.ambiguous:tier.release(tier_rid)
             log(f'[ERROR] отправка не удалась: {redact(ex)}')
             stats['ошибки отправки'] += 1
             if ex.permanent and not ex.fatal and not ex.ambiguous:
@@ -950,6 +941,7 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
             kind = 'photo' if result.get('photo') else 'text'
             state['last_delivery'] = {'at': now, 'kind': kind, 'message_id': result.get('message_id')}
             stats['доставлено с фото' if kind == 'photo' else 'доставлено текстом'] += 1
+        if tier_rid:tier.published_offer(tier_rid)
         q.update(status='delivered', delivered_at=now)
         state['processed'][key], state['posted'][dk] = now, now
         publication_history.remember(state, d, now)
@@ -968,6 +960,7 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
         log(f'[QUEUE] Вытеснено {removed} кандидатов; сохранено {len(pending)}, факты доставки сохранены')
     save_state(state)
     save_hist(hist)
+    tier.summary()
     if own_weight_reader: weight_reader.close()
     return stats, per_src, waiting, fatal
 
