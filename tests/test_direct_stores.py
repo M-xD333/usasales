@@ -121,7 +121,7 @@ class DirectFetching(unittest.TestCase):
         self.assertEqual(d["published_ts"], 10000)
         self.assertTrue(bot.hist_key(d).startswith("store:"))
         ok, info = bot.assess(d, {"n": 0, "median": None, "min": None}, bot.get_cfg(), 10000)
-        self.assertTrue(ok)  # Owner matrix: merchant E0 publishes the price without a discount claim
+        self.assertFalse(ok)  # Ordinary catalog prices require a meaningful discount
 
     def test_same_sku_collects_spaced_history_and_detects_price_drop(self):
         e = D.parse_catalog(markup(schema(price="200")), BASE)[0]
@@ -177,7 +177,8 @@ class PrioritiesAndCategories(unittest.TestCase):
         state = {"processed": {}, "posted": {}, "pending": {}, "sources": {}, "review": []}
         config = bot.get_cfg(); config["max_posts"] = 1
         send = mock.Mock()
-        bot.process([laptop, ram], state, {}, now, config, send)
+        hist = {bot.hist_key(d): [[now-3600-i,250,'sample-'+str(i)] for i in range(3)] for d in (laptop,ram)}
+        bot.process([laptop, ram], state, hist, now, config, send)
         self.assertIn("DDR5", send.call_args.args[0])
         self.assertEqual(len(state["pending"]), 1)
 

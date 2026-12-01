@@ -102,8 +102,9 @@ def merge_bytes(remote, local, now=None):
 
 
 class Ledger:
-    def __init__(self,path,now,rules_version,log=print):
+    def __init__(self,path,now,rules_version,log=print,redact=lambda text: text):
         self.path,self.now,self.rules,self.log=Path(path),now,rules_version,log
+        self.redact = redact
         self.pending={};self.objects={};self.seq=0;self.disabled=False;self.evidence={}
         self.doc={'version':1,'started_at':now,'truncated_before':0,'dropped_capacity':0,'rows':[]}
         try:
@@ -117,6 +118,9 @@ class Ledger:
     def set_evidence(self, d, info):
         payload = {k: copy.deepcopy(info[k]) for k in ('facts','basis','status','extreme_claim')}
         self.evidence[id(d)] = discount_basis.validate_evidence(payload)
+
+    def record_redacted(self, d, decision, reason=''):
+        self.record(d, decision, self.redact(reason))
 
     def record(self,d,decision,reason=''):
         if self.disabled:return

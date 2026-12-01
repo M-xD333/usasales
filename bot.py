@@ -53,7 +53,7 @@ RULES.update(gadget_categories.RULES)
 DEFAULT_RULE = (30, 20)
 INFLATE_FACTOR = 3.0    # заявленная «старая» цена > 3× медианы наших наблюдений = подозрительна
 MAX_SANE_DISCOUNT = 85  # скидка больше — скорее ошибка разбора
-RULES_VERSION = 10
+RULES_VERSION = 11
 PARSER_VERSION = 10
 
 
@@ -451,6 +451,12 @@ def assess(d, stats, cfg, now, market_evidence=None, aggregator_price=False):
         info.update(median_pct=basis['pct'], new_low_obs=d['price'] < stats['min'])
     info.update(pct=basis['pct'] or 0, sav=basis['saving'] or 0,
                 claim_bad=basis['level'] == 'C', priority_verification=evidence['extreme_claim'])
+    if d['trust'] == 'merchant':
+        min_pct, min_sav = cfg['rules'].get(d['cat'], DEFAULT_RULE)
+        min_sav = max(15, min_sav)
+        if basis['level'] != 'C' and basis['pct'] is not None and basis['pct'] >= min_pct and basis['saving'] >= min_sav:
+            return True, info
+        return no(f'прямой каталог: нужна скидка не менее {min_pct:g}% и ${min_sav:g}; обычная цена и экономия $5–10 не публикуются')
     if d['trust'] in discount_basis.TRUSTED:
         return True, info
     if basis['level'] == 'C':
@@ -1053,9 +1059,9 @@ def main(argv=None):
         for record in edits.pending():weights.request(record['product'])
     for d in deals:
         if knowledge: knowledge.remember(d)
-    ledger = None if dry else offer_audit.Ledger(DATA / offer_audit.FILE, now, RULES_VERSION)
+    ledger = None if dry else offer_audit.Ledger(DATA / offer_audit.FILE, now, RULES_VERSION, redact=redact)
     if ledger: ledger.doc['runtime']=runtime
-    audit = (lambda *args: None) if ledger is None else (lambda d, decision, reason='': ledger.record(d, decision, redact(reason)))
+    audit = (lambda *args: None) if ledger is None else ledger.record_redacted
     for d in deals:
         audit(d, 'not_evaluated', 'seen in feed; assessment not reached')
 
