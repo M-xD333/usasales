@@ -1,5 +1,11 @@
 # usasales — onboarding и карта проекта для Claude
 
+## Итог текущего поручения, 2026-12-01: RULES_VERSION=15 / PARSER_VERSION=12
+Актуальный приоритет над историческими матрицами ниже: обычные merchant-каталоги не публикуются без достаточного сигнала; оба порога категории и минимум $15 (или больший порог категории). Известная экономия <=$10 не проходит через trust или tier_b; если есть подтверждённое/заявленное большее снижение, маленькая разница с другим одновременно распродающим магазином сама по себе не отменяет hot deal. Неверный seller-was не отменяет реальное большое снижение по comparable history/peers: C публикуется ценой без процента с предупреждением. Для холодного manufacturer-предложения большой явный MSRP reference может быть publish signal, но MSRP остаётся только подписанным ориентиром, не рыночным baseline/процентом. Private/plan условия не становятся unconditional %. /mo, /month, per month не являются полной cash price; Subscribe/App Only/Cash Back и отрицания различаются.
+Шаги3–6 реализованы отдельными PR: tier_b с persisted caps/self-audit/hold; bounded daily/weekly price DB; строго cache-only per-offer pre-send; post-send hard deadline; Best Buy только /site/<slug>/<sku>.p; regression acceptance. Unknown phone/tablet variant записывается, но не сравнивается. Неизвестный bundle не сравнивается с компонентом и не получает %. Старый other/review/networking pending пересматривается без нового feed; уже разрешённый combo определяется до истории. Verification cursor предотвращает starvation при cache64/queue500; кеш ссылок привязан к модели/варианту. Audit coalesces одинаковые события за день, сохраняет latest provenance, не склеивает реальные публикации/policy switches.
+O5 и late-edit остаются OFF. Никаких новых расписаний/автоматизаций, publishing workflow, реальных Telegram-проб или ручных правок data/floors. Разрешение push/PR/squash после зелёного CI остаётся только для текущего поручения. Итоги и ограничения измерений: docs/remaining-steps-2026-12-01.md.
+
+
 ## Шаг 5: только локальные проверки до send, RULES_VERSION=14/PARSER_VERSION=11
 process не вызывает prepare/verify/compare, HTTP image resolver или сетевой redirect resolver. Вес — Lookup.cached, URL — только явная локальная ссылка/кеш; неоднозначная цена — только уже готовая cached product. Неизвестная ссылка остаётся в очереди. Сбор исходных RSS/каталогов по-прежнему сетевой; запрет относится к проверке перед отправкой конкретного оффера. После всех отправок background_verification.run запускает один deadline-limited child <=8s, собирает только market/cache поля (не delivery facts), сохраняет unknown при 403/timeout. Store/peer наблюдения попадают в price DB. Verification_cache validate/load/merge/restart; испорченный optional cache отбрасывается без сброса floors. Старый кеш страницы не доказывает противоречие новой горячей цене. Best Buy: только /site/<slug>/<digits>.p, /site/reviews и /product отвергаются; SKU/URL не выводить и не угадывать. O5/late-edit OFF, никаких новых периодических задач или publishing run.
 
@@ -762,3 +768,14 @@ Smoke не публикует и не сохраняет состояние, н�
 - Замена строго полной строки веса, не первого совпадения внутри названия; hash исходного payload обязателен, weight-line со ссылкой не редактируется. Остальные строки (цена/URL) байт-в-байт сохранены.
 - UPC free probe не импортируется runtime и не пополняет typed cache generic weight. Best Buy fallback сообщает только непроверенность цены, не придумывает HTTP/историческую причину.
 - tests/conftest.py блокирует немокированный requests HTTP. Никаких production run, внешних постов/проверок в цикле или автоматизаций. Отчёт docs/offline-review-2026-11-27.md относится к локальному проверенному коммиту, не доставке.
+
+### Новые модули и состояние (актуально 2026-12-01)
+| Модуль | Роль |
+|---|---|
+| gadget_categories.py | Дополнительные категории/пороги гаджетов и primary product classification |
+| discount_basis.py | Чистая локальная оценка facts/provenance и basis E0–E4/C; MSRP отдельно |
+| tier_b.py | Raw-feed a/b/c, family quotas,72h audit,last30,hold7d,retry half caps; checkpoint state.tier_b |
+| price_db.py | Storage interface + GitShards,data/price_db/<prefix>/<product>-<date>.json;8MB,90d,weekly30d |
+| background_verification.py | Один bounded child после process; cache64/500KB,15m evidence,cursor; state.verification_cache |
+| tools/price_db_growth.py | Offline sizing stress и измерение temporary Git pack; не публикационный replay |
+Новое состояние проходит validate/load/merge/recovery, старые checkpoint/publication_history не переносятся. Исходные RSS/каталоги собираются сетью до process; запрет network waits относится к per-offer verification, не к получению исходных данных. Сбор metadata/peers после попыток отправки не редактирует старые сообщения.

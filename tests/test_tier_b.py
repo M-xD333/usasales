@@ -93,3 +93,11 @@ def test_checkpoint_load_merge_and_real_process_ledger(tmp_path):
     merged=state_merge.merge_state(state,loaded)
     assert merged['publication_history']==state['publication_history']
     assert merged['tier_b']['reservations']
+
+
+def test_retry_half_daily_cap_counts_its_family_not_other_publishers():
+    p=T.Policy(T.empty(),NOW);d=deal()
+    p.state['families']['slickdeals']={'scores':[],'hold_until':NOW-1,'retry':True,'updated_at':NOW}
+    for i in range(6):
+        other=deal('other-family-'+str(i));other['id']=str(i);p.reserve(other,'a')
+    assert p.choose(d,info(threshold=True),{})[0]=='a'

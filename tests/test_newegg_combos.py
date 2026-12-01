@@ -125,5 +125,5 @@ def test_redirect_reclassification_does_not_pollute_single_component_history():
     with patch('store_links.resolve_store_url', return_value=COMBO):
         stats, *_ = bot.process([d], state, history, NOW, cfg(), sender, market=engine(0))
     assert stats['опубликовано'] == 1
-    assert not history['n:gpu-only|New']
+    assert not history.get('n:gpu-only|New',[])
     assert history['newegg-combo:4884345|New'][0][1] == d['price']

@@ -79,7 +79,7 @@ def validate_evidence(value):
     return value
 
 TRUSTED = frozenset(('curated', 'community', 'editorial', 'merchant'))
-CONDITIONAL = re.compile(r'cashback|cash back|gift card|trade[ -]?in|subscription|installments?|app[ -]only|bill credits?|/mo\b', re.I)
+CONDITIONAL = re.compile(r'cashback|cash back|gift card|trade[ -]?in|subscri(?:ptions?|be)|installments?|app[ -]only|bill credits?|/(?:mo|month)\b', re.I)
 
 
 def positive(value):
@@ -154,10 +154,13 @@ def evaluate(deal, history, now, *, peers=(), store_page=None):
                              label_ru=f'${price:,.2f} вместо ${was:,.2f} (−{pct:.0f}%) по данным магазина')
             elif basis['level'] == 'E0':
                 basis.update(level='E4')
-    clean_span = re.sub(r'\b(?:no|without)\s+(?:a\s+)?trade[ -]?in(?:\s+(?:is\s+)?(?:required|needed|necessary))?', '', span, flags=re.I)
+    import market_prices as M
+    clean_span = M.condition_text(span)
+    clean_span = re.sub(r'\b(?:no|without)\s+(?:a\s+)?trade[ -]?in(?:\s+(?:is\s+)?(?:required|needed|necessary))?', '', clean_span, flags=re.I)
     clean_span = re.sub(r'\btrade[ -]?in\s+(?:is\s+)?not\s+required\b', '', clean_span, flags=re.I)
     safe_percent = not (CONDITIONAL.search(clean_span) or set(deal.get('flags', [])) & {'cashback', 'membership', 'conditional_phone_price'})
-    if deal.get('cat') == 'combo' and not deal.get('_bundle_fully_identified'):
+    import product_weight as W
+    if W.bundle(deal) and not deal.get('_bundle_fully_identified'):
         safe_percent = False
     base = basis['base_amount']
     if basis['level'] != 'C' and safe_percent and positive(base) and base > price:
@@ -169,6 +172,6 @@ def evaluate(deal, history, now, *, peers=(), store_page=None):
             basis['label_ru'] = ''
     if is_msrp and basis['level'] == 'E0':
         basis['msrp'] = original  # Explicit label only, never an E1/market baseline.
-    return {'facts': facts, 'basis': basis, 'extreme_claim': claimed_pct > 85,
+    return {'facts': facts, 'basis': basis, 'extreme_claim': claimed_pct > 85+1e-9,
             'status': 'contradictory_data' if basis['level'] == 'C' else
                       'supported' if basis['level'] != 'E0' else 'insufficient_data'}

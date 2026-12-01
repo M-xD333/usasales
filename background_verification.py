@@ -21,7 +21,7 @@ MAX_ENTRIES=64
 BUDGET=8.0
 
 
-def empty():return {'version':1,'entries':{}}
+def empty():return {'version':1,'entries':{},'cursor':'','cursor_at':0}
 
 
 def local_link(deal):
@@ -32,14 +32,17 @@ def local_link(deal):
 
 
 def key(deal):
+    import discount_basis as B
     direct=local_link(deal)
     value=direct or json.dumps([deal.get('url'),deal.get('store_candidates',[]),deal.get('discuss')],sort_keys=True)
-    return hashlib.sha256(value.encode()).hexdigest()
+    return hashlib.sha256(json.dumps([value,deal.get('name'),B.variant_signature(deal)],sort_keys=True).encode()).hexdigest()
 
 
 def validate(cache):
     if not isinstance(cache,dict) or cache.get('version')!=1 or not isinstance(cache.get('entries'),dict):raise ValueError('invalid verification cache')
     if len(cache['entries'])>MAX_ENTRIES or len(json.dumps(cache,allow_nan=False).encode())>MAX_BYTES:raise ValueError('verification cache cap')
+    if not isinstance(cache.get('cursor',''),str) or len(cache.get('cursor','')) not in (0,64):raise ValueError('verification cursor')
+    if not isinstance(cache.get('cursor_at',0),(int,float)) or not math.isfinite(cache.get('cursor_at',0)):raise ValueError('verification cursor time')
     for k,r in cache['entries'].items():
         if len(k)!=64 or not isinstance(r,dict) or not isinstance(r.get('at'),(int,float)) or not math.isfinite(r['at']):raise ValueError('verification record')
         if r.get('status') not in ('confirmed','unknown'):raise ValueError('verification status')
@@ -59,7 +62,7 @@ def compact(cache,now):
     entries={k:v for k,v in cache['entries'].items() if now-v['at']<=86400}
     entries=dict(sorted(entries.items(),key=lambda kv:kv[1]['at'])[-MAX_ENTRIES:])
     while len(json.dumps(entries).encode())>MAX_BYTES-100 and entries:entries.pop(next(iter(entries)))
-    return validate({'version':1,'entries':entries})
+    return validate({'version':1,'entries':entries,'cursor':cache.get('cursor',''),'cursor_at':cache.get('cursor_at',0)})
 
 
 def merge(a,b,now):
@@ -67,7 +70,9 @@ def merge(a,b,now):
     except (ValueError,TypeError):a=empty()
     try:validate(b)
     except (ValueError,TypeError):b=empty()
-    return compact({'version':1,'entries':{k:copy.deepcopy(max((c['entries'][k] for c in (a,b) if k in c['entries']),key=lambda r:r['at'])) for k in a['entries'].keys()|b['entries'].keys()}},now)
+    latest=max((a,b),key=lambda c:c.get('cursor_at',0))
+    return compact({'version':1,'entries':{k:copy.deepcopy(max((c['entries'][k] for c in (a,b) if k in c['entries']),key=lambda r:r['at'])) for k in a['entries'].keys()|b['entries'].keys()},
+                    'cursor':latest.get('cursor',''),'cursor_at':latest.get('cursor_at',0)},now)
 
 
 def cached(cache,deal,now):
@@ -91,6 +96,7 @@ def _worker(path,deals,market,cache,now,budget):
         for deal in deals[:8]:
             if time.monotonic()>=deadline:break
             k=key(deal);rec={'at':now,'status':'unknown','reason':'page_unavailable','link':None}
+            cache.update(cursor=k,cursor_at=now)
             cache['entries'][k]=rec
             save()  # A killed request leaves unknown, never contradiction.
             direct=local_link(deal)
@@ -121,7 +127,10 @@ def run(deals,state,market,now,*,prices=None,weights=None,budget=BUDGET,log=prin
     except (AttributeError,ValueError,TypeError):
         cache=empty();log('[VERIFY] invalid optional cache ignored; delivery facts preserved')
     unique={key(d):d for d in deals if d.get('cat') not in ('other','review') and not d.get('expired')}
-    targets=sorted(unique.values(),key=lambda d:cache['entries'].get(key(d),{}).get('at',0))
+    ordered=sorted(unique)
+    cursor=cache.get('cursor','')
+    ordered=[k for k in ordered if k>cursor]+[k for k in ordered if k<=cursor]
+    targets=[unique[k] for k in ordered]
     targets=[d for d in targets if now-cache['entries'].get(key(d),{}).get('at',0)>=600]
     if not targets:return
     context=MP.get_context('fork' if 'fork' in MP.get_all_start_methods() else 'spawn')
@@ -135,6 +144,8 @@ def run(deals,state,market,now,*,prices=None,weights=None,budget=BUDGET,log=prin
                 if weights:weights.poll()
             if process.is_alive():process.terminate()
             process.join(timeout=.1)
+            if process.is_alive():
+                process.kill();process.join(timeout=.1)
             if path.exists() and path.stat().st_size<=2_000_000:
                 value=json.loads(path.read_bytes());cache=validate(value['cache'])
                 if value.get('market'):

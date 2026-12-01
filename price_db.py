@@ -27,15 +27,22 @@ def encode(value):return json.dumps(value,sort_keys=True,separators=(',',':'),en
 def day(ts):return datetime.fromtimestamp(ts,timezone.utc).date().isoformat()
 
 
-def product_key(deal):
+def product_key(deal,now=None):
     base=tier_b.product_key(deal)
-    if not base:return None
+    if not base:
+        # Retain the observation, but unknown variants never become comparisons.
+        base=hashlib.sha256(json.dumps(['unknown_variant',deal.get('source_id'),deal.get('id'),deal.get('url'),deal.get('title'),deal.get('cond')],sort_keys=True).encode()).hexdigest()
     import market_prices as M
     qualifiers=sorted(set(deal.get('flags',[]))&{'cashback','membership','conditional_phone_price'})
-    text=deal.get('title','')
+    stamp=deal.get('published_ts')
+    if stamp is None:qualifiers.append('undated_reference')
+    elif now is not None and (not isinstance(stamp,(int,float)) or not 0<=now-stamp<=90*86400):
+        qualifiers.append('outside_history_window')
+    text=M.condition_text(deal.get('title',''))
     if M.conditional_phone(text):qualifiers.append('financial_conditions')
-    for term in ('app-only','subscription','cashback','gift card','installment'):
-        if term in text.lower():qualifiers.append(term)
+    for term,pattern in (('app-only',r'\bapp[ -]only\b'),('subscription',r'\b(?:subscriptions?|subscribe)\b'),
+                         ('cashback',r'cash ?back'),('gift card',r'gift[ -]?cards?'),('installment',r'installments?')):
+        if re.search(pattern,text,re.I):qualifiers.append(term)
     if (deal.get('product_meta') or {}).get('in_stock') is False:qualifiers.append('out_of_stock')
     if deal.get('expired'):qualifiers.append('expired')
     if deal.get('price_kind','regular')!='regular':qualifiers.append('price_kind:'+deal['price_kind']+':'+str(deal.get('code') or ''))
@@ -153,7 +160,9 @@ class Database:
         self.records=bound(self.records,now,self.cap)
 
     def stats(self,deal):
-        key=product_key(deal);points=self.records.get(key,{}).get('points',[])
+        if tier_b.product_key(deal) is None:
+            return {'n':0,'median':None,'min':None,'max':None,'baseline_kind':'unknown_variant','observed_at':0}
+        key=product_key(deal,self.now);points=self.records.get(key,{}).get('points',[])
         preferred=[p for p in points if p['kind'] in ('store_page','peer')]
         points=preferred or points
         # One event cannot be counted twice as both peer and store-page evidence.
@@ -168,14 +177,16 @@ class Database:
 
     def observe(self,deal,at=None,kind=None):
         if self.disabled or deal.get('cat') in ('other','review') or isinstance(deal.get('price'),bool) or not isinstance(deal.get('price'),(int,float)):return
-        key=product_key(deal);price=deal['price']
+        key=product_key(deal,self.now);price=deal['price']
         if not key or not math.isfinite(price) or price<=0:return
         at=self.now if at is None else at
         if not 0<=self.now-at<=90*86400:return
         kind=kind or ('store_page' if deal.get('price_origin')=='store' else 'deal_feed')
         if kind not in KINDS:raise ValueError('unknown observation kind')
         import market_prices as M
-        store=M.shop(deal.get('url')) or str(deal.get('store') or 'unknown').lower().replace(' ','')
+        import store_links as L
+        linked={M.shop(L.unwrap(u)) for u in deal.get('store_candidates',[])}-{None,''}
+        store=M.shop(deal.get('url')) or (next(iter(linked)) if len(linked)==1 else None) or str(deal.get('store') or 'unknown').lower().replace(' ','')
         store={'amazon':'amazon.com','bestbuy':'bestbuy.com','newegg':'newegg.com'}.get(store,store)[:64]
         event_day=day(min(at,deal.get('published_ts') or at)) if kind=='deal_feed' else day(at)
         event=hashlib.sha256((key+'|'+store+'|'+event_day).encode()).hexdigest()[:24]
