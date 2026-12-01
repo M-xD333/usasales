@@ -3,6 +3,7 @@
 import html
 import discount_basis
 import tier_b
+import price_db
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import copy
@@ -54,7 +55,7 @@ RULES.update(gadget_categories.RULES)
 DEFAULT_RULE = (30, 20)
 INFLATE_FACTOR = 3.0    # заявленная «старая» цена > 3× медианы наших наблюдений = подозрительна
 MAX_SANE_DISCOUNT = 85  # скидка больше — скорее ошибка разбора
-RULES_VERSION = 12
+RULES_VERSION = 13
 PARSER_VERSION = 10
 
 
@@ -703,7 +704,7 @@ def prune_history(hist, now, days):
 
 # ============================== основной цикл ==============================
 def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save_hist=None, log=print,
-            image_resolver=None, market=None, details_resolver=None, audit=None, weight_reader=None, post_observer=None):
+            image_resolver=None, market=None, details_resolver=None, audit=None, weight_reader=None, post_observer=None, prices=None):
     """Durable outbox: save the whole work queue before the first external delivery."""
     if dry:
         state, hist, deals = copy.deepcopy(state), copy.deepcopy(hist), copy.deepcopy(deals)
@@ -794,12 +795,15 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
         samples = hist.setdefault(hist_key(d), [])
         earlier_stats = hist_stats(samples, now, cfg['hist_days'])
         stats_h = hist_stats(samples, now, cfg['hist_days'], exclude_pid=None if d['trust'] == 'merchant' else d['id'])
+        if prices is not None:
+            earlier_stats = prices.stats(d)
+            stats_h = dict(earlier_stats)
         identity, peers, page = discount_basis.cached_inputs(market, d, now)
         stats_h.update(cached_peers=peers, cached_store_page=page)
         evidence_deal = dict(d, _evidence_identity=identity)
         ok, info = assess(evidence_deal, stats_h, cfg, now)
-        if offer_queue.history_eligible(d, now, cfg['max_age_h']):
-            add_sample(samples, d, now)
+        if prices is not None:prices.observe(d)
+        elif offer_queue.history_eligible(d, now, cfg['max_age_h']):add_sample(samples,d,now)
         per_src[sid]['оценено'] += 1
         verified = None
         aggregator_url = market_prices.aggregator_store_url(d)
@@ -961,6 +965,7 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
     save_state(state)
     save_hist(hist)
     tier.summary()
+    if prices is not None and not dry:prices.flush()
     if own_weight_reader: weight_reader.close()
     return stats, per_src, waiting, fatal
 
@@ -1078,13 +1083,15 @@ def main(argv=None):
                               type="store", trust="merchant", allow_undated=True)
             return make_deal(entry, source, now)
         return None
+    prices = price_db.Database(price_db.GitShards(DATA / "price_db"),now)
     market = market_prices.MarketPrices(state, now, verifier=verify_product,
                                       discoverer=market_search.discover)
     try:
         stats, per_src, waiting, fatal = process(deals, state, hist, now, cfg, tg_send, dry, ss, sh,
-                                               market=market, weight_reader=weights, audit=audit, post_observer=edits.observe if edits else None)
+                                               market=market, weight_reader=weights, audit=audit, post_observer=edits.observe if edits else None, prices=prices)
         if edits:edits.apply_ready(weights,os.getenv("TG_BOT_TOKEN"))
     finally:
+        if not dry:prices.flush()
         if weights: weights.close()
         if ledger: ledger.flush(final=True)
         ss(state)

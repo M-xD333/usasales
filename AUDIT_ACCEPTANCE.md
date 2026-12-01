@@ -1,5 +1,9 @@
 # Приёмка исправлений аудита usasales
 
+## Шаг 4: price DB, RULES_VERSION=13
+price_db.Database + GitShards: plain JSON по hash-prefix/product/date, ring90d, старше30d weekly, raw cap8MB и <=64KB/shard, evict stale>180d затем least-observed. n — уникальные store+observation-day события; RSS replay использует исходный publication day, несколько feed не увеличивают n, store/peer одного дня не удваиваются. Сохраняются значения событий при weekly compaction, иначе медиана была бы ложной. Baseline предпочитает реальные store_page/peer, только затем biased deal_feed. Условия, expired/out-of-stock и promo-kind изолированы. Наблюдаются и удержанные предложения; новая БД не переносит/не очищает checkpoint/floors. Batch flush после отправок, одинаковые наблюдения не пишут файлы. Snapshot/load/semantic merge/recovery и Git deletion соблюдают cap. При недоступности БД публикация продолжается без её истории. O5/late-edit OFF.
+
+
 ## Шаг 3: tier_b, RULES_VERSION=12
 Raw/unvetted: a — достаточная скидка; b — одна точная identity+variant+condition ±1% у двух независимых семей за 6 ч; c — не выше ранее наблюдавшегося минимума n>=1 (без вывода minimum/median до n>=3). Все SD — одна семья. Без C/extreme/final и без прямой ссылки публикации нет. Лимиты по env TIER_B_HOUR_CAP/TIER_B_DAY_CAP с жёсткими максимумами 3/час/семью и 12/rolling24h; reservation до отправки, неоднозначная попытка удерживает квоту. Audit 72h, last30/family, >40% bad при n>=10 -> hold7d -> половинные cap. Новое checkpoint поле tier_b валидируется, загружается и семантически объединяется; tombstones не дают повторно аудитить при merge. Переключения в audit ledger и summary каждого прохода. Это не расписание: работает только в существующем проходе бота. Floors/posted/delivery не сбрасывать. Merchant anti-spam из шага RULES11 сохраняется. O5/late-edit OFF.
 
