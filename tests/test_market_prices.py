@@ -43,7 +43,7 @@ class Comparisons(unittest.TestCase):
             stats, _, _, _ = bot.process([self.current], state, {}, NOW, cfg(), sent, market=self.engine)
         self.assertEqual(stats['опубликовано'], 1)
         text = sent.call_args.args[0]
-        self.assertIn('Другие магазины: от $750', text)
+        self.assertIn('в bestbuy.com $750', text)
         self.assertIn('bestbuy.com', text)
         self.assertNotIn('MSRP', text)
         self.assertEqual(sent.call_args.kwargs['store_url'], self.current['url'])
@@ -132,7 +132,7 @@ class Comparisons(unittest.TestCase):
     def test_pending_reevaluated_and_expired(self):
         state = {'processed': {}, 'posted': {}, 'pending': {}, 'review': []}
         bot.process([self.current], state, {}, NOW, cfg(), Mock(), market=self.engine)
-        self.assertEqual(len(state['pending']), 1)
+        self.assertEqual(len(state['pending']), 0)  # merchant E0 is published immediately
         bot.trim_state(state, NOW + 13 * 3600, cfg())
         self.assertFalse(state['pending'])
 

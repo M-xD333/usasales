@@ -188,9 +188,9 @@ class Assessment(unittest.TestCase):
         self.assertTrue(ok)
         self.assertTrue(info["new_low_obs"])
 
-    def test_reddit_needs_real_votes(self):
+    def test_community_missing_votes_do_not_block_trusted_offer(self):
         d = deal("[SSD] Samsung 990 PRO 2TB $100 (was $200) @ Amazon", trust="community", score=None)
-        self.assertFalse(bot.assess(d, self.EMPTY, cfg(), NOW)[0])
+        self.assertTrue(bot.assess(d, self.EMPTY, cfg(), NOW)[0])
         d = deal("[SSD] Samsung 990 PRO 2TB $100 (was $200) @ Amazon", trust="community", score=50)
         self.assertTrue(bot.assess(d, self.EMPTY, cfg(), NOW)[0])
 

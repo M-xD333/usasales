@@ -83,9 +83,9 @@ def test_two_distinct_kits_with_same_component_mpn_remain_distinct():
     assert not P.seen(s, other, bot.dup_key(other))
 
 
-def test_community_combo_needs_real_votes():
+def test_community_combo_missing_votes_do_not_block_price_only():
     d = deal('community'); d['community_score'] = cfg()['min_score'] * 2 - 1
-    assert publish(d, engine(0))[0]['опубликовано'] == 0
+    assert publish(d, engine(0))[0]['опубликовано'] == 1
     d['community_score'] += 1
     assert publish(d, engine(0))[0]['опубликовано'] == 1
 

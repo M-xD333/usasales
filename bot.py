@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """US deals -> Telegram (текстовые публикации, запуск из GitHub Actions)."""
 import html
+import discount_basis
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import copy
@@ -52,8 +53,8 @@ RULES.update(gadget_categories.RULES)
 DEFAULT_RULE = (30, 20)
 INFLATE_FACTOR = 3.0    # заявленная «старая» цена > 3× медианы наших наблюдений = подозрительна
 MAX_SANE_DISCOUNT = 85  # скидка больше — скорее ошибка разбора
-RULES_VERSION = 9
-PARSER_VERSION = 9
+RULES_VERSION = 10
+PARSER_VERSION = 10
 
 
 def env_int(name, default):
@@ -422,7 +423,7 @@ def assess(d, stats, cfg, now, market_evidence=None, aggregator_price=False):
 
     def no(reason, final=False):
         info["reason"], info["final"] = reason, final
-        info["status"] = "contradictory_data" if final else "insufficient_data"
+        info["status"] = "contradictory_data" if info.get("basis", {}).get("level") == "C" else "insufficient_data"
         return False, info
 
     if not d["publish"]:
@@ -443,54 +444,23 @@ def assess(d, stats, cfg, now, market_evidence=None, aggregator_price=False):
     if age_h > cfg["max_age_h"]:
         return no(f"старше {cfg['max_age_h']} ч", True)
 
-    min_pct, min_sav = cfg["rules"].get(d["cat"], DEFAULT_RULE)
-    if market_evidence:
-        info["market"] = market_evidence
+    evidence = discount_basis.evaluate(d, stats, now, peers=stats.get('cached_peers', ()), store_page=stats.get('cached_store_page'))
+    info.update(evidence)
+    basis = info['basis']
+    if basis['level'] == 'E2':
+        info.update(median_pct=basis['pct'], new_low_obs=d['price'] < stats['min'])
+    info.update(pct=basis['pct'] or 0, sav=basis['saving'] or 0,
+                claim_bad=basis['level'] == 'C', priority_verification=evidence['extreme_claim'])
+    if d['trust'] in discount_basis.TRUSTED:
         return True, info
-    price, orig = d["price"], d["original"]
-    n, med = stats["n"], stats["median"]
-
-    if orig and orig > price:
-        pct, sav = (orig - price) / orig * 100, orig - price
-        info["priority_verification"] = pct > MAX_SANE_DISCOUNT
-        suspicious = n >= 3 and med and orig > INFLATE_FACTOR * med
-        if suspicious:
-            info["claim_bad"] = True
-        else:
-            info.update(claimed=orig, pct=pct, sav=sav)
-    strong_claim = (info["claimed"] is not None and info["pct"] >= min_pct and info["sav"] >= min_sav
-                    and (aggregator_price or not info["priority_verification"]))
-
-    strong_obs = False
-    if n >= 3 and med:
-        info["median_pct"] = (med - price) / med * 100
-        info["new_low_obs"] = price < stats["min"]
-        strong_obs = info["median_pct"] >= min_pct and (med - price) >= min_sav
-
-    trust, score = d["trust"], d["community_score"]
-    if info["priority_verification"] and not aggregator_price:
-        return no("экстремальная скидка: приоритетная проверка цены")
-    if trust == "community":
-        if score is None:
-            return no("нет реальных голосов сообщества")
-        need = cfg["min_score"] * (2 if d["cat"] == "combo" else 1)
-        if score < need:
-            return no(f"голоса {score}/{need}")
-        if d["cat"] == "combo" or strong_claim or strong_obs or score >= 3 * cfg["min_score"]:
-            return True, info
-        return no(f"нет подтверждённой скидки (голоса {score})")
-    if trust == "curated":
-        if info["claimed"] is not None and not strong_claim:
-            return no(f"скидка {info['pct']:.0f}% / ${info['sav']:.0f} ниже порога {min_pct:g}% / ${min_sav:g}")
+    if basis['level'] == 'C':
+        return no('заявленная старая цена противоречит нашим данным')
+    if evidence['extreme_claim']:
+        return no('экстремальная скидка: требуется подтверждение цены')
+    min_pct, min_sav = cfg['rules'].get(d['cat'], DEFAULT_RULE)
+    if basis['pct'] is not None and basis['pct'] >= min_pct and basis['saving'] >= min_sav:
         return True, info
-    # editorial / unvetted: нужна подтверждённая скидка
-    if strong_claim or strong_obs:
-        return True, info
-    if info["claim_bad"]:
-        return no("заявленная старая цена выглядит завышенной")
-    if info["claimed"] is not None:
-        return no(f"скидка {info['pct']:.0f}% / ${info['sav']:.0f} ниже порога {min_pct:g}% / ${min_sav:g}")
-    return no(f"нет подтверждения скидки (наблюдений цены: {n})")
+    return no(f"нет достаточного основания для unvetted (уровень {basis['level']})")
 
 
 # ============================== сообщение ==============================
@@ -513,10 +483,18 @@ def build_message(d, info):
         price_line += " (с купоном)"
     elif d["price_kind"] == "code":
         price_line += f" (по промокоду{' ' + e(d['code']) if d['code'] else ''})"
-    if info["claimed"]:
+    if info.get("claimed") and not info.get("basis"):
         label = "MSRP" if d["original_kind"] == "MSRP" else "было"
         price_line += f" ({label} {fmt_price(info['claimed'])}, −{info['pct']:.0f}%)"
     lines.append(price_line)
+    basis = info.get('basis')
+    if basis:
+        if basis['label_ru']:
+            lines.append(e(basis['label_ru']))
+        if basis.get('msrp'):
+            lines.append('MSRP: ' + fmt_price(basis['msrp']))
+        if info.get('extreme_claim') and d['trust'] in discount_basis.TRUSTED:
+            lines.append('⚠️ Возможна ошибка цены, может быстро исчезнуть')
     if d['cat'] == 'combo':
         lines.append('📦 Цена за весь комплект; состав и наличие уточняйте по ссылке')
     if info.get('aggregator_unverified'):
@@ -529,7 +507,7 @@ def build_message(d, info):
     direct = store_links.merchant_url(d.get("url"))
     if direct:
         lines.append(f'🛒 <a href="{e(direct, quote=True)}">Открыть товар в магазине</a>')
-    if info.get("market"):
+    if info.get("market") and not basis:
         m = info["market"]
         refs = ", ".join(f'<a href="{e(q["url"], quote=True)}">{e(q["shop"])}</a>' for q in m["references"])
         lines.append(f"📊 Другие магазины: от {fmt_price(m['baseline'])}; экономия с доставкой {fmt_price(m['saved'])} (−{m['pct']:.0f}%)")
@@ -539,14 +517,24 @@ def build_message(d, info):
         lines.append(f"🏪 Магазин: {e(d['store'])}")
     if info.get('verified_offer') and info['verified_offer'].get('shipping') is None:
         lines.append('ℹ️ Стоимость доставки уточняйте в магазине')
-    if info["median_pct"] is not None and info["median_pct"] >= 10:
+    if not basis and info["median_pct"] is not None and info["median_pct"] >= 10:
         lines.append(f"📉 Ниже медианы наших наблюдений на {info['median_pct']:.0f}%")
-    if info["new_low_obs"]:
+    if not basis and info["new_low_obs"]:
         lines.append("🔥 Минимум среди наших наблюдений")
     if "membership" in d["flags"]:
         lines.append("ℹ️ Нужна подписка/членство")
     if "cashback" in d["flags"]:
         lines.append("ℹ️ Часть выгоды — кэшбэк/подарочная карта/ребейт")
+    extra_benefits = [label for rx, label in (
+        (r'\bsubscription\b', 'нужна подписка'),
+        (r'\bapp[ -]only\b', 'цена только в приложении'),
+        (r'\binstallments?\b|bill credits?|/mo\b', 'рассрочка/кредиты оператора'),
+        (r'\btrade[ -]?in\b', 'trade-in'),
+    ) if re.search(rx, d.get('title',''), re.I)]
+    if not market_prices.conditional_phone(d.get('title','')):
+        extra_benefits = [x for x in extra_benefits if x != 'trade-in']
+    if extra_benefits:
+        lines.append('ℹ️ Условная выгода: ' + '; '.join(extra_benefits))
     if d["community_score"] is not None:
         lines.append(f"👍 Голоса сообщества: {d['community_score']}")
     lines.append(f"🔎 Источник: {e(d['source'])}")
@@ -792,15 +780,20 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
             continue
         samples = hist.setdefault(hist_key(d), [])
         stats_h = hist_stats(samples, now, cfg['hist_days'], exclude_pid=None if d['trust'] == 'merchant' else d['id'])
-        ok, info = assess(d, stats_h, cfg, now)
+        identity, peers, page = discount_basis.cached_inputs(market, d, now)
+        stats_h.update(cached_peers=peers, cached_store_page=page)
+        evidence_deal = dict(d, _evidence_identity=identity)
+        ok, info = assess(evidence_deal, stats_h, cfg, now)
         if offer_queue.history_eligible(d, now, cfg['max_age_h']):
             add_sample(samples, d, now)
         per_src[sid]['оценено'] += 1
         verified = None
         aggregator_url = market_prices.aggregator_store_url(d)
+        if aggregator_url and d['trust'] in discount_basis.TRUSTED and d.get('price_origin') == 'feed':
+            info['aggregator_unverified'] = True
         if aggregator_url and d['trust'] not in ('curated', 'community') and not info['final']:
             ok = False  # Unvetted feeds always require two independent competing stores.
-        needs_confirmation = info['priority_verification'] or d.get('price_kind') in ('coupon', 'code')
+        needs_confirmation = d['trust'] not in discount_basis.TRUSTED and (info['priority_verification'] or d.get('price_kind') in ('coupon', 'code'))
         if market and not info['final'] and needs_confirmation:
             verified = market.verify_offer(d, force_refresh=True)
             if not verified:
@@ -813,7 +806,7 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
                     info['verified_offer'] = verified
             elif ok:
                 info['verified_offer'] = verified
-        if market and aggregator_url and not info['final']:
+        if market and aggregator_url and d['trust'] not in discount_basis.TRUSTED and not info['final']:
             pinned = dict(d, url=aggregator_url, store_candidates=[])
             checked = market.verify_offer(pinned)
             if checked:
@@ -827,19 +820,26 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
         community_blocked = (aggregator_url and d['trust'] == 'community' and
                              (d['community_score'] is None or d['community_score'] <
                               cfg['min_score'] * (2 if d['cat'] == 'combo' else 1)))
-        if market and not ok and not info['final'] and not community_blocked:
+        if market and not ok and d['trust'] not in discount_basis.TRUSTED and not info['final'] and not info['priority_verification'] and not info['claim_bad'] and not community_blocked:
             evidence, reason = market.compare(d, *cfg['rules'].get(d['cat'], DEFAULT_RULE))
             if evidence:
-                ok, info = assess(d, stats_h, cfg, now, evidence)
+                ok = True
+                info['market'] = evidence
+                info['status'] = 'supported'
                 info['verified_offer'] = {'url': evidence['candidate_url']}
                 info['aggregator_unverified'] = evidence.get('candidate_unverified', False)
             else:
                 info['reason'] = (info['reason'] + '; сравнение магазинов: ' + reason).strip('; ')
-        info['status'] = 'discount_confirmed' if ok else info['status']
         assessments[offer_queue.listing_key(d)] = {'revision': q['revision'], 'rules_version': RULES_VERSION,
             'parser_version': PARSER_VERSION, 'reason': info['reason'], 'status': info['status'], 'at': now}
         dk = dup_key(d)
         previous = publication_history.seen(state, d, dk) if ok else None
+        ledger = getattr(audit, '__self__', None)
+        if not dry and ledger is not None and hasattr(ledger, 'set_evidence') and info.get('basis'):
+            try:
+                ledger.set_evidence(d, info)
+            except (ValueError, TypeError):
+                log('[AUDIT] discount evidence unavailable; publication continues')
         if previous:
             publication_history.remember(state, d, previous['at'], previous['lowest_cents'])
             pending.pop(key, None)

@@ -24,11 +24,11 @@ def test_curated_403_unavailable_does_not_require_comparison():
     assert 'Вес: не указан' in send.call_args.args[0]
 
 
-def test_community_real_votes_and_explicit_contradiction_remain_required():
+def test_trusted_community_missing_votes_and_uncached_pages_do_not_block():
     assert run(candidate('community',100))[1].call_count==1
-    assert run(candidate('community',None))[1].call_count==0
-    assert run(candidate('community',0))[1].call_count==0
-    assert run(candidate(),lambda _:offer('bestbuy.com',700))[1].call_count==0
+    assert run(candidate('community',None))[1].call_count==1
+    assert run(candidate('community',0))[1].call_count==1
+    assert run(candidate(),lambda _:offer('bestbuy.com',700))[1].call_count==1
     assert run(candidate('unvetted'))[1].call_count==0
 
 

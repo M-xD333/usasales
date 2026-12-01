@@ -157,16 +157,16 @@ class PriceRegression(unittest.TestCase):
         send=Mock();bot.process([d],state(),{},NOW,cfg(),send,market=market)
         send.assert_called_once();self.assertIn('Цена: <b>$80</b>',send.call_args.args[0])
 
-    def test_extreme_discount_prioritised_then_published_after_verification(self):
+    def test_extreme_merchant_published_immediately_with_warning(self):
         d=hardware('corsair.com',10);d['original']=100
         ok,info=bot.assess(d,{'n':0,'median':None},cfg(),NOW)
-        self.assertFalse(ok);self.assertTrue(info['priority_verification']);self.assertFalse(info['claim_bad'])
+        self.assertTrue(ok);self.assertTrue(info['priority_verification']);self.assertFalse(info['claim_bad'])
         market=M.MarketPrices({},NOW,verifier=lambda u:d);send=Mock()
         bot.process([d],state(),{},NOW,cfg(),send,market=market)
         send.assert_called_once();self.assertIn('$10',send.call_args.args[0])
 
     def test_unverified_extreme_stays_queued_not_final_fake(self):
-        d=approved('SSD $10 (was $100)');st=state();send=Mock()
+        d=approved('SSD $10 (was $100)');d['trust']='unvetted';st=state();send=Mock()
         bot.process([d],st,{},NOW,cfg(),send,market=M.MarketPrices({},NOW))
         send.assert_not_called()
         self.assertEqual(next(iter(st['pending'].values()))['_queue']['status'],'priority_verification')
@@ -300,12 +300,12 @@ class AdditionalAuditRegression(unittest.TestCase):
         bot.process([d],state(),{},NOW,cfg(),send,market=market)
         send.assert_called_once();self.assertIn('Цена: <b>$80</b>',send.call_args.args[0])
 
-    def test_unknown_shipping_is_pending_not_final_rejection(self):
+    def test_unknown_shipping_does_not_block_merchant(self):
         d=offer('store.google.com',500);d['product_meta']['shipping']=None
         market=M.MarketPrices({},NOW,verifier=lambda u:d)
         for other in [offer('bestbuy.com',750),offer('newegg.com',800)]:market.add(other)
         st=state();send=Mock();bot.process([d],st,{},NOW,cfg(),send,market=market)
-        send.assert_not_called();self.assertEqual(len(st['pending']),1)
+        send.assert_called_once();self.assertEqual(len(st['pending']),0)
 
     def test_legacy_processed_rejection_cannot_erase_pending_during_merge(self):
         import state_merge
@@ -326,7 +326,7 @@ class AdditionalAuditRegression(unittest.TestCase):
 
 
 class LastMileRegression(unittest.TestCase):
-    def test_process_refreshes_changed_price_after_queue_cache_add(self):
+    def test_trusted_new_price_does_not_wait_for_refresh(self):
         st=state();previous=offer('store.google.com',500);previous['fetched_ts']=NOW-300
         market=M.MarketPrices(st,NOW,verifier=lambda u:offer('store.google.com',450))
         for d in [previous,offer('bestbuy.com',750),offer('newegg.com',800)]:market.add(d)
@@ -334,7 +334,7 @@ class LastMileRegression(unittest.TestCase):
         with patch.object(market,'verify',wraps=market.verify) as verify:
             bot.process([offer('store.google.com',450)],st,{},NOW,cfg(),send,market=market)
         send.assert_called_once()
-        self.assertTrue(any(c.kwargs.get('force_refresh') for c in verify.call_args_list))
+        self.assertFalse(any(c.kwargs.get('force_refresh') for c in verify.call_args_list))
 
     def test_long_rate_limit_is_durable_not_an_early_retry(self):
         st=state();send=Mock(side_effect=bot.TelegramError('429',retry_after=900))
