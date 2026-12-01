@@ -132,7 +132,7 @@ class Comparisons(unittest.TestCase):
     def test_pending_reevaluated_and_expired(self):
         state = {'processed': {}, 'posted': {}, 'pending': {}, 'review': []}
         bot.process([self.current], state, {}, NOW, cfg(), Mock(), market=self.engine)
-        self.assertEqual(len(state['pending']), 0)  # merchant E0 is published immediately
+        self.assertEqual(len(state['pending']), 1)  # ordinary merchant catalog price stays pending
         bot.trim_state(state, NOW + 13 * 3600, cfg())
         self.assertFalse(state['pending'])
 

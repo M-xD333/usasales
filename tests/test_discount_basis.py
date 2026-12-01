@@ -18,7 +18,7 @@ def assess(d, n=0, median=None):
     return bot.assess(d, {'n': n, 'median': median, 'min': median}, bot.get_cfg(), NOW)
 
 
-@pytest.mark.parametrize('trust', sorted(B.TRUSTED))
+@pytest.mark.parametrize('trust', sorted(B.TRUSTED - {'merchant'}))
 def test_e0_trusted_price_only(trust):
     d=offer(trust=trust)
     ok, info=assess(d)
