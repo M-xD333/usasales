@@ -66,7 +66,10 @@ class Lookup:
             except Exception:
                 writer.close();reader.close();self.results[url]={'weight_missing_reason':'lookup_unavailable'}
     def get(self,deal):
-        self.poll();values=self.knowledge.lookup(deal) if self.knowledge else {}
+        self.poll();return self.cached(deal)
+    def cached(self,deal):
+        """Read already available data only; never start a network worker."""
+        values=self.knowledge.lookup(deal) if self.knowledge else {}
         ready=self.results.get(store_links.merchant_url(deal.get('url','')))
         if ready:
             values.update(ready)

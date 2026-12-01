@@ -131,7 +131,8 @@ class StoreLinks(unittest.TestCase):
         send.assert_not_called()
         self.assertEqual(len(state["pending"]), 1)
         self.assertEqual(state["processed"], {})
-        resolve.return_value = AMAZON
+        import background_verification as V
+        state['verification_cache']={'version':1,'entries':{V.key(d):{'at':now+300,'status':'unknown','reason':'cached_link','link':AMAZON}}}
         bot.process([], state, {}, now + 300, bot.get_cfg(), send)
         self.assertEqual(send.call_args.kwargs["store_url"], AMAZON)
         self.assertEqual(state["pending"], {})

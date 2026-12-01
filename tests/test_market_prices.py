@@ -11,7 +11,7 @@ from test_bot import NOW, cfg
 
 
 def offer(domain, price, title='Google Pixel 10 Pro 256GB Obsidian Unlocked', **meta):
-    path = '/p/N82E16800000001' if domain == 'newegg.com' else '/dp/B012345678' if domain == 'amazon.com' else '/product/pixel-10-pro'
+    path = '/p/N82E16800000001' if domain == 'newegg.com' else '/dp/B012345678' if domain == 'amazon.com' else '/site/pixel-10-pro/1234567.p' if domain=='bestbuy.com' else '/product/pixel-10-pro'
     url = 'https://' + domain + path
     raw = dict(item_id=url, title=title, url=url, discuss_url='', summary='',
                published_ts=NOW, expired=False, store_price=price, store_currency='USD',

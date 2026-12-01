@@ -46,6 +46,9 @@ def merge_state(remote, local):
     if 'tier_b' in remote or 'tier_b' in local:
         import tier_b,time
         out['tier_b']=tier_b.merge(remote.get('tier_b',tier_b.empty()),local.get('tier_b',tier_b.empty()),time.time())
+    if 'verification_cache' in remote or 'verification_cache' in local:
+        import background_verification as V,time
+        out['verification_cache']=V.merge(remote.get('verification_cache',V.empty()),local.get('verification_cache',V.empty()),time.time())
     cache_retention.compact(out)
     Q.bound_pending(out['pending'])
     return C.validate_state(out)

@@ -4,6 +4,7 @@ import html
 import discount_basis
 import tier_b
 import price_db
+import background_verification as verification
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import copy
@@ -55,8 +56,8 @@ RULES.update(gadget_categories.RULES)
 DEFAULT_RULE = (30, 20)
 INFLATE_FACTOR = 3.0    # заявленная «старая» цена > 3× медианы наших наблюдений = подозрительна
 MAX_SANE_DISCOUNT = 85  # скидка больше — скорее ошибка разбора
-RULES_VERSION = 13
-PARSER_VERSION = 10
+RULES_VERSION = 14
+PARSER_VERSION = 11
 
 
 def env_int(name, default):
@@ -718,6 +719,7 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
     state.setdefault('processed', {})
     state.setdefault('posted', {})
     state.setdefault('review', [])
+    verification_cache = state.setdefault('verification_cache',verification.empty())
     assessments = state.setdefault('assessment_cache', {})
     deals = offer_queue.merge_latest(deals, state.setdefault('pending', {}))
     deals = offer_queue.prioritize(deals)
@@ -743,8 +745,6 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
     if market:
         for d in deals:
             market.add(d)
-        market.prepare(deals)
-    link_remaining = 60.0
 
     def defer(d, key, reason, delay=120, status='queued'):
         d['_queue'].update(status=status, reason=reason, retry_at=now + delay)
@@ -759,29 +759,24 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
         sid, key = d['source_id'], offer_queue.pkey(d)
         q = d['_queue']
         if weight_reader and not dry:
-            product_weight.apply(d, weight_reader.get(d))
+            product_weight.apply(d, weight_reader.cached(d))
         product_weight.prepare(d)
         if q.get('retry_at', 0) > now:
             emit(d, q.get('status', 'queued'), q.get('reason', 'retry scheduled'))
             continue
         emit(d, 'evaluating', 'assessment in progress')
         q['status'] = 'processing'
-        # Ambiguous feed prices get a chance to be resolved by the exact store page.
-        if d['price'] is None and market:
-            for raw in [d.get('url'), *d.get('store_candidates', [])]:
-                url = market_prices.canonical_url(raw)
-                market.verify(raw, force_refresh=True)
-                source = market.raw_verified.get(url)
-                if (source and source.get('price') is not None and
-                        (d.get('price_kind', 'regular') == 'regular' or
-                         (source.get('product_meta', {}).get('coupon', {}).get('verified') is True and
-                          source.get('product_meta', {}).get('coupon', {}).get('public') is True))):
-                    d.update(price=source['price'], product_meta=source.get('product_meta', {}),
-                             price_origin='store', cond=source['cond'], issue=None)
-                    pending.pop(key, None)
-                    key = offer_queue.pkey(d)
-                    pending[key] = d
-                    break
+        cached_check=verification.cached(verification_cache,d,now)
+        source=cached_check.get('product')
+        if not d.get('image_url') and source:
+            d['image_url']=product_images.image_url(source.get('image_url'))
+        if d['price'] is None and source and source.get('cond')==d.get('cond'):
+            sig=discount_basis.variant_signature(d);other=discount_basis.variant_signature(source)
+            variant_ok=all(not sig[k] or sig[k]==other[k] for k in ('capacity','color','network'))
+            coupon=(source.get('product_meta') or {}).get('coupon') or {}
+            if variant_ok and (d.get('price_kind','regular')=='regular' or coupon.get('verified') is True and coupon.get('public') is True):
+                d.update(price=source['price'],product_meta=source.get('product_meta',{}),price_origin='store',cond=source['cond'],issue=None)
+                pending.pop(key,None);key=offer_queue.pkey(d);pending[key]=d
         if d['cat'] in ('other', 'review') or d['price'] is None:
             reason = 'категория требует повторной классификации' if d['cat'] in ('other', 'review') else 'цена требует проверки карточки'
             assessments[offer_queue.listing_key(d)] = {'revision': q['revision'], 'rules_version': RULES_VERSION,
@@ -798,14 +793,13 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
         if prices is not None:
             earlier_stats = prices.stats(d)
             stats_h = dict(earlier_stats)
-        identity, peers, page = discount_basis.cached_inputs(market, d, now)
+        identity, peers, page = discount_basis.cached_inputs(market, d, now, verification_cache)
         stats_h.update(cached_peers=peers, cached_store_page=page)
         evidence_deal = dict(d, _evidence_identity=identity)
         ok, info = assess(evidence_deal, stats_h, cfg, now)
         if prices is not None:prices.observe(d)
         elif offer_queue.history_eligible(d, now, cfg['max_age_h']):add_sample(samples,d,now)
         per_src[sid]['оценено'] += 1
-        verified = None
         aggregator_url = market_prices.aggregator_store_url(d)
         if aggregator_url and d['trust'] in discount_basis.TRUSTED and d.get('price_origin') == 'feed':
             info['aggregator_unverified'] = True
@@ -854,10 +848,7 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
         # Pin a verified offer; a secondary RSS link must never replace it.
         direct = (info.get('verified_offer') or {}).get('url') or (aggregator_url if info.get('aggregator_unverified') else None)
         if not direct:
-            started = time.monotonic()
-            direct = store_links.resolve_store_url(d['url'], d.get('store_candidates', []), d.get('discuss', ''),
-                                                   budget=max(0, min(15, link_remaining)))
-            link_remaining -= time.monotonic() - started
+            direct=verification.local_link(d) or store_links.merchant_url(cached_check.get('link'))
         if not direct:
             defer(d, key, 'ждут прямой ссылки магазина')
             stats['ждут прямой ссылки магазина'] += 1
@@ -897,13 +888,11 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
             continue
         if not dry and weight_reader:
             weight_reader.request(dict(d, url=direct))
-            details = weight_reader.get(dict(d, url=direct))
+            details = weight_reader.cached(dict(d, url=direct))
             product_weight.apply(d, details)
             if not d.get('image_url'):
                 d['image_url'] = product_images.image_url(details.get('image_url'))
         product_weight.prepare(d)
-        if not dry and image_resolver and not product_images.image_url(d.get('image_url')):
-            d['image_url'] = image_resolver(direct)
         if not dry and ledger is not None and hasattr(ledger,'set_evidence'):
             try:ledger.set_evidence(d,info)
             except (ValueError,TypeError):log('[AUDIT] optional final basis unavailable')
@@ -1089,6 +1078,8 @@ def main(argv=None):
     try:
         stats, per_src, waiting, fatal = process(deals, state, hist, now, cfg, tg_send, dry, ss, sh,
                                                market=market, weight_reader=weights, audit=audit, post_observer=edits.observe if edits else None, prices=prices)
+        if not dry:
+            verification.run([*state.get('pending',{}).values(),*deals],state,market,now,prices=prices,weights=weights,classify=classify)
         if edits:edits.apply_ready(weights,os.getenv("TG_BOT_TOKEN"))
     finally:
         if not dry:prices.flush()

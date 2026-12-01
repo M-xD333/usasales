@@ -25,7 +25,7 @@ def exact_key(deal, identity=None):
     return hashlib.sha256(json.dumps([identity, variant_signature(deal)], sort_keys=True).encode()).hexdigest()
 
 
-def cached_inputs(market, deal, now):
+def cached_inputs(market, deal, now, cache=None):
     """Read cache only. A network error never becomes a store-page fact."""
     import market_prices
     identity = market_prices.product_identity(deal)
@@ -45,6 +45,16 @@ def cached_inputs(market, deal, now):
             page = q
         else:
             peers.append(q)
+    if cache:
+        import background_verification as V
+        rec=V.cached(cache,deal,now);raw=rec.get('product')
+        if raw and exact_key(raw)==key and raw.get('cond')==deal.get('cond') and market_prices.purchase_conditions(raw)['eligible']:
+            meta=raw.get('product_meta') or {}
+            if meta.get('currency')=='USD':
+                page={'evidence_identity':key,'price':raw['price'],'observed_at':rec['at'],
+                      'url':raw['url'],'text_span':raw.get('title',''),
+                      'was':raw.get('original') if raw.get('original_kind')!='MSRP' else None,
+                      'msrp':raw.get('original_kind')=='MSRP'}
     return key, peers, page
 
 
@@ -126,6 +136,8 @@ def evaluate(deal, history, now, *, peers=(), store_page=None):
         base = min(q['value'] for q in qs)
         refs = ', '.join(f"в {q['source']} ${q['value']:,.2f} ({int((now-q['observed_at'])/60)} мин назад)" for q in qs[:3])
         basis.update(level='E3', base_kind='peer', base_amount=base, label_ru=refs)
+    if store_page and abs(store_page.get('price',price)-price)>.01 and store_page.get('observed_at',0)<deal.get('fetched_ts',0):
+        store_page=None  # An older cached page cannot disprove a newly observed hot price.
     if (store_page and identity and store_page.get('evidence_identity') == identity
             and positive(store_page.get('price')) and 0 <= now-store_page.get('observed_at', 0) <= 900):
         facts['store_page'] = fact(store_page, store_page.get('url', ''), 'store_page',

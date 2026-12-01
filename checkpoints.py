@@ -25,6 +25,12 @@ def validate_state(state):
     for key in ('posted', 'processed', 'pending', 'sources', 'assessment_cache', 'price_events', 'publication_history'):
         if key in state and not isinstance(state[key], dict):
             raise CheckpointError('invalid state field: ' + key)
+    if 'verification_cache' in state:
+        import background_verification as V
+        try:V.validate(state['verification_cache'])
+        except (ValueError,TypeError):
+            state['verification_cache']=V.empty()
+            print('[VERIFY] invalid optional cache discarded; delivery facts retained')
     if 'tier_b' in state:
         import tier_b
         try:tier_b.validate(state['tier_b'])

@@ -72,6 +72,9 @@ def merchant_url(value):
             return None
         if not re.search(r"/p/[A-Z0-9]+(?:/|$)", p.path, re.I) and not parse_qs(p.query).get("Item") and not newegg_combo_id(url):
             return None
+    if on_domain(url,("bestbuy.com",)):
+        path=unquote(p.path)
+        if not re.fullmatch(r"/site/(?!reviews(?:/|$))[^/]+/[0-9]+\.p/?",path,re.I):return None
     music_routes = {"sweetwater.com": r"/store/detail/", "guitarcenter.com": r"\.gc$",
                     "musiciansfriend.com": r"/(?:keyboards-midi|pro-audio|accessories|guitars|bass|drums-percussion)/",
                     "zzounds.com": r"/item--", "americanmusical.com": r"/p/",

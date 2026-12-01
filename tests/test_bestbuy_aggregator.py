@@ -33,6 +33,6 @@ def test_trusted_community_missing_votes_and_uncached_pages_do_not_block():
 
 
 def test_roundup_secondary_bestbuy_link_is_not_primary_offer():
-    d=candidate();d.update(url='https://slickdeals.net/f/12345',store='Amazon',store_candidates=['https://www.bestbuy.com/product/widget/123.p'])
+    d=candidate();d.update(url='https://slickdeals.net/f/12345',store='Amazon',store_candidates=['https://www.bestbuy.com/site/widget/123.p'])
     assert M.aggregator_store_url(d) is None
-    d['store']='Best Buy';assert M.aggregator_store_url(d)=='https://www.bestbuy.com/product/widget/123.p'
+    d['store']='Best Buy';assert M.aggregator_store_url(d)=='https://www.bestbuy.com/site/widget/123.p'
