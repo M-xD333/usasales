@@ -5,7 +5,7 @@ on:
       audit:
         description: Read-only audit to run after tests
         type: choice
-        options: [none, weight, feeds, upc]
+        options: [none, weight, feeds, upc, gadgets]
         default: none
 permissions:
   contents: read
@@ -36,6 +36,14 @@ jobs:
       - name: Read-only feeds probe
         if: inputs.audit == 'feeds'
         run: python tools/feed_probe.py
+      - name: One-shot read-only gadget feed probe
+        if: inputs.audit == 'gadgets'
+        run: python tools/gadget_feed_probe.py
+      - uses: actions/upload-artifact@v4
+        if: inputs.audit == 'gadgets' && always()
+        with:
+          name: gadget-feed-probe-${{ github.run_id }}
+          path: /tmp/gadget-feed-probe.json
       - uses: actions/upload-artifact@v4
         if: inputs.audit == 'feeds' && always()
         with:

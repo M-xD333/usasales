@@ -23,7 +23,10 @@ SD = "https://slickdeals.net/newsearch.php"
 SEARCH_TERMS = ["ssd", "nvme", "rtx", "radeon", "ryzen", "ddr5",
                 "graphics card", "motherboard", "monitor", "google pixel",
                 "gaming mouse", "mechanical keyboard", "headset", "microphone",
-                "drum machine", "sampler", "synthesizer", "Roland AIRA"]
+                "drum machine", "sampler", "synthesizer", "Roland AIRA",
+                # One-shot GH runner proof: 46593058464, 200 / 25 entries each.
+                "ipad", "tablet", "airpods", "headphones", "smartwatch",
+                "tv", "camera", "speaker", "kindle", "echo"]
 
 
 class ConfigError(Exception):

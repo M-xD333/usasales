@@ -17,6 +17,7 @@ from pathlib import Path
 import requests
 
 import sources as S
+import gadget_categories
 import store_links
 import product_images
 import product_weight
@@ -47,11 +48,12 @@ RULES = {
     "controller": (30, 15), "webcam": (30, 15), "networking": (25, 20),
     "dock": (25, 15), "capture": (25, 25), "printer": (25, 30), "combo": (0, 0),
 }
+RULES.update(gadget_categories.RULES)
 DEFAULT_RULE = (30, 20)
 INFLATE_FACTOR = 3.0    # заявленная «старая» цена > 3× медианы наших наблюдений = подозрительна
 MAX_SANE_DISCOUNT = 85  # скидка больше — скорее ошибка разбора
-RULES_VERSION = 8
-PARSER_VERSION = 8
+RULES_VERSION = 9
+PARSER_VERSION = 9
 
 
 def env_int(name, default):
@@ -221,7 +223,7 @@ CLASSIFY = [
     ("mobo", r"motherboard"),
     ("nas", r"\bnas\b|network attached"),
     ("ext_storage", r"external (?:ssd|hard drive|hdd|drive|storage)|portable ssd|flash drive|usb drive|micro ?sd|sd card|memory card"),
-    ("networking", r"router|wi-?fi|mesh|network switch|ethernet switch|\bnic\b|network card|access point|\bmodem\b|powerline"),
+    ("networking", r"\brouter\b|\bmesh\b|wi-?fi[^\n]{0,15}\b(?:adapter|extender|access point)\b|network switch|ethernet switch|\bnic\b|network card|access point|\bmodem\b|powerline"),
     ("capture", r"capture card"),
     ("dock", r"docking station|\bdock\b|usb[- ]?c? hub|\busb hub|thunderbolt dock|\badapter\b"),
     ("webcam", r"webcam"),
@@ -270,6 +272,8 @@ def classify(text, tag=""):
     t = (tag or "").strip().lower()
     if t in TAG_MAP:
         return TAG_MAP[t]
+    gadget=gadget_categories.classify(text)
+    if gadget:return gadget
     # Strong component nouns beat incidental system/compatibility wording.
     normalized = re.sub(r'\s+', ' ', re.sub('[®™]', '', text))
     if not looks_like_system(normalized):
@@ -288,6 +292,7 @@ def classify(text, tag=""):
         if fan and not re.search(primary+r'|pc case|computer case|[ -]tower', normalized[:fan.start()], re.I):
             return 'cooler'
     for cat, rx in CLASSIFY_RX:
+        if cat=='networking' and gadget_categories.DEVICES.search(text):continue
         if rx.search(text):
             return cat
         if cat == "prebuilt" and looks_like_system(text):
@@ -352,7 +357,7 @@ def make_deal(entry, source, now):
     asin_m = ASIN_RX.search(entry["url"] or "") or ASIN_RX.search(entry.get("summary", ""))
     asin = asin_m.group(1) if asin_m else None
     cond = (entry.get("product_meta", {}).get("condition") if source.type == "store" else None) or detect_condition(title)
-    if cat == "pixel" and market_prices.conditional_phone(title + " " + entry.get("summary", "")):
+    if cat in ("pixel","phone") and market_prices.conditional_phone(title + " " + entry.get("summary", "")):
         pi["flags"].add("conditional_phone_price")
     ts = entry.get("published_ts")
     undated = ts is None
@@ -422,8 +427,8 @@ def assess(d, stats, cfg, now, market_evidence=None, aggregator_price=False):
 
     if not d["publish"]:
         return no("источник только для наблюдений", True)
-    if d["cat"] == "pixel" and "conditional_phone_price" in d["flags"]:
-        return no("цена Pixel зависит от trade-in, тарифа или рассрочки", True)
+    if d["cat"] in ("pixel","phone") and "conditional_phone_price" in d["flags"]:
+        return no("цена телефона зависит от trade-in, тарифа или рассрочки", True)
     if d["price"] is None:
         return no(f"цена не определена ({d['issue']})", True)
     if d["cat"] in ("other", "review"):
