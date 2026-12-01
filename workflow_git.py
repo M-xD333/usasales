@@ -13,6 +13,8 @@ import state_merge
 import offer_audit
 import weight_knowledge
 import weight_edits
+import price_db
+import io
 
 # Accept the existing ~28 MB legacy generation during migration; reject unbounded inputs.
 RECOVERY_MAX_FILE_BYTES = 64 * 1024 * 1024
@@ -46,6 +48,13 @@ class RunnerGit:
         for path in sorted(data.rglob("*")) if data.exists() else []:
             if not path.is_file() or path.is_symlink() or path.suffix == ".tmp":
                 continue
+            if path.name.startswith('.price-'):continue
+            if price_db.PREFIX in path.relative_to(self.root).as_posix():
+                try:
+                    if path.stat().st_size>price_db.MAX_RECORD:raise ValueError('price shard cap')
+                    price_db.validate(json.loads(path.read_bytes()))
+                except (OSError,ValueError,TypeError):
+                    print('[PRICE_DB] invalid optional shard ignored');continue
             if path.name == weight_edits.FILE:
                 try:
                     if path.stat().st_size>weight_edits.MAX_BYTES:raise ValueError('edit size')
@@ -94,9 +103,31 @@ class RunnerGit:
                 checkpoints.validate_state(json.loads(files['data/state.json']))
             if 'data/history.json' in files:
                 checkpoints.validate_history(json.loads(files['data/history.json']))
+        return price_db.merge_files(files,{},time.time())
+
+    def price_files(self, parent):
+        rows=self.git('ls-tree','-r','-l',parent,'--','data/price_db').stdout.splitlines()
+        entries=[];total=0
+        for row in rows:
+            meta,name=row.split('\t',1);_,kind,oid,size=meta.split()
+            total+=int(size)
+            if kind!='blob' or int(size)>price_db.MAX_RECORD or total>price_db.MAX_BYTES*2:
+                raise ValueError('remote price_db input cap')
+            entries.append((oid,name))
+        if not entries:return {}
+        result=subprocess.run(['git','cat-file','--batch'],cwd=self.root,
+                              input=('\n'.join(oid for oid,_ in entries)+'\n').encode(),
+                              stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True,timeout=30)
+        stream=io.BytesIO(result.stdout);files={}
+        for _,name in entries:
+            header=stream.readline().split();size=int(header[2])
+            files[name]=stream.read(size);stream.read(1)
         return files
 
     def merge_remote_state(self, files, parent):
+        try:files=price_db.merge_files(files,self.price_files(parent),time.time())
+        except (OSError,ValueError,TypeError,subprocess.SubprocessError):
+            print('[PRICE_DB] optional remote price history unavailable; checkpoint merge continues')
         name='data/'+weight_edits.FILE
         size=self.git('cat-file','-s',parent+':'+name,check=False)
         if size.returncode==0 and int(size.stdout.strip())<=weight_edits.MAX_BYTES:
@@ -168,6 +199,8 @@ class RunnerGit:
         return files
 
     def restore(self, files):
+        for path in (self.root/'data/price_db').glob('*/*.json'):
+            if path.relative_to(self.root).as_posix() not in files:path.unlink()
         for name, value in files.items():
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -198,6 +231,9 @@ class RunnerGit:
                 with tempfile.TemporaryDirectory(prefix="deals-git-index-") as tmp:
                     env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
                     self.git("read-tree", parent, env=env)
+                    old_names=self.git('ls-tree','-r','--name-only',parent,'--','data/price_db').stdout.splitlines()
+                    for name in old_names:
+                        if name not in current_files:self.git('update-index','--force-remove',name,env=env)
                     for name, value in current_files.items():
                         # Hash the captured snapshot, not files that another process could modify.
                         local = Path(tmp) / "blob"
@@ -321,6 +357,17 @@ class RunnerGit:
                     value=path.read_bytes();weight_edits.decode(value)
                     recovered[name]=weight_edits.merge_bytes(local[name],value) if name in local else value
                 except (OSError,ValueError,EOFError):print('[WEIGHT EDIT] optional artifact ignored')
+            try:
+                roots=[Path(tmp)/'price_db',Path(tmp)/'data/price_db']
+                recovered_prices={}
+                for root in roots:
+                    for key,record in price_db.GitShards(root).load_all().items():
+                        recovered_prices.update({price_db.PREFIX+name:price_db.encode(r) for name,r in price_db.shards(record).items()})
+                merged_prices=price_db.merge_files(local,recovered_prices,time.time())
+                recovered.update({k:v for k,v in merged_prices.items() if k.startswith(price_db.PREFIX)})
+            except (OSError,ValueError,TypeError):
+                recovered.update({k:v for k,v in local.items() if k.startswith(price_db.PREFIX)})
+                print('[PRICE_DB] optional artifact history unavailable')
             self.restore(recovered)
         print("Recovered newer state from " + latest["name"] + ".")
 

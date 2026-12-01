@@ -46,6 +46,23 @@ class RunnerSyncTests(unittest.TestCase):
     def remote_file(self, name):
         return git(self.remote, "show", "main:" + name).stdout
 
+    def test_price_db_shards_merge_and_eviction_are_committed_without_delivery_changes(self):
+        import time,price_db as P
+        from test_tier_b import deal
+        now=time.time();d=deal()
+        remote=P.Database(P.GitShards(self.editor/'data/price_db'),now)
+        remote.observe(d);remote.flush()
+        git(self.editor,'add','data');git(self.editor,'commit','-m','price fixture');git(self.editor,'push','origin','main')
+        local=P.Database(P.GitShards(self.runner/'data/price_db'),now)
+        d['price']=90;local.observe(d);local.flush()
+        self.sync.push();self.sync.sync()
+        loaded=P.Database(P.GitShards(self.runner/'data/price_db'),now)
+        self.assertEqual(loaded.stats(d)['min'],90)
+        self.assertEqual(json.loads(self.remote_file('data/state.json'))['posted'],{'first':1})
+        future=now+181*86400
+        with mock.patch('workflow_git.time.time',return_value=future):self.sync.push()
+        self.assertEqual(git(self.remote,'ls-tree','-r','--name-only','main','--','data/price_db').stdout,'')
+
     def test_state_push_preserves_new_code_and_sync_preserves_local_state(self):
         state = '{"posted": {"first": 1, "second": 2}}'
         (self.runner / "data/state.json").write_text(state)
