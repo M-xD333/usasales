@@ -33,3 +33,10 @@ def test_generic_phone_conditional_price_guard():
     assert 'conditional_phone_price' in deal['flags']
     plain = approved('Samsung Galaxy S26 smartphone $500 no trade-in required')
     assert 'conditional_phone_price' not in plain['flags']
+
+
+def test_only_runner_proven_gadget_feeds_enabled():
+    import sources
+    terms = {'ipad','tablet','airpods','headphones','smartwatch','tv','camera','speaker','kindle','echo'}
+    assert terms <= set(sources.SEARCH_TERMS)
+    assert not next(s for s in sources.SOURCES if s.id == '9to5toys-steals').enabled
