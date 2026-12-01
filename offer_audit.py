@@ -13,6 +13,7 @@ import zlib
 import product_weight as W
 import market_prices as M
 import store_links
+import discount_basis
 
 FILE = 'offer_audit.json.gz'
 MAX_BYTES = 1_500_000
@@ -38,6 +39,8 @@ def decode(data):
         raise ValueError('invalid audit schema')
     if len(doc['rows'])>MAX_ROWS: raise ValueError('audit row limit')
     for row in doc['rows']:
+        if row.get('discount_evidence') is not None:
+            discount_basis.validate_evidence(row['discount_evidence'])
         status=row.get('weight_status')
         if status is not None and (not isinstance(status,dict) or type(status.get('found')) is not bool or status.get('kind') not in ('pkg','net','unknown') or any(not isinstance(status.get(k),str) or len(status[k])>512 for k in ('source','missing_reason'))):
             raise ValueError('invalid audit weight status')
@@ -101,7 +104,7 @@ def merge_bytes(remote, local, now=None):
 class Ledger:
     def __init__(self,path,now,rules_version,log=print):
         self.path,self.now,self.rules,self.log=Path(path),now,rules_version,log
-        self.pending={};self.objects={};self.seq=0;self.disabled=False
+        self.pending={};self.objects={};self.seq=0;self.disabled=False;self.evidence={}
         self.doc={'version':1,'started_at':now,'truncated_before':0,'dropped_capacity':0,'rows':[]}
         try:
             if self.path.is_symlink(): raise ValueError('audit path is a symlink')
@@ -110,6 +113,10 @@ class Ledger:
                 self.doc=decode(self.path.read_bytes())
         except (OSError,ValueError,EOFError) as ex:
             self.disabled=True;self.log('[AUDIT] unavailable: '+type(ex).__name__)
+
+    def set_evidence(self, d, info):
+        payload = {k: copy.deepcopy(info[k]) for k in ('facts','basis','status','extreme_claim')}
+        self.evidence[id(d)] = discount_basis.validate_evidence(payload)
 
     def record(self,d,decision,reason=''):
         if self.disabled:return
@@ -138,6 +145,8 @@ class Ledger:
                  'was_kind':d.get('original_kind') or 'n/a','trust':d.get('trust','unknown'),
                  'title':d.get('title',''),'decision':decision,'reason':reason,'rules_version':self.rules}
             row['weight_status']=W.status(d)
+            if id(d) in self.evidence:
+                row['discount_evidence'] = self.evidence[id(d)]
             for k,n in LIMITS.items():row[k]=str(row.get(k,''))[:n]
             for k in ('price','was','seen_ts','published_ts'):
                 if not number(row.get(k)):row[k]=None
@@ -157,7 +166,7 @@ class Ledger:
                     if row['decision']=='evaluating':row=dict(row,decision='interrupted',reason='assessment did not finish')
                     k=(row['listing'],int(row['ts']//86400))
                     prev=last.get(k)
-                    fields=('key','category','price','was','decision','reason','rules_version','store','store_basis','weight_status')
+                    fields=('key','category','price','was','decision','reason','rules_version','store','store_basis','weight_status','discount_evidence')
                     if prev and row['decision'] not in ('published','sending','delivery_unknown') and all(prev.get(f)==row.get(f) for f in fields):
                         prev['last_ts']=max(prev['last_ts'],row['last_ts']);prev['seen_ts']=row['seen_ts']
                     else:out.append(row);last[k]=row

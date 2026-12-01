@@ -121,7 +121,7 @@ class DirectFetching(unittest.TestCase):
         self.assertEqual(d["published_ts"], 10000)
         self.assertTrue(bot.hist_key(d).startswith("store:"))
         ok, info = bot.assess(d, {"n": 0, "median": None, "min": None}, bot.get_cfg(), 10000)
-        self.assertFalse(ok)  # an ordinary catalog listing is not automatically a deal
+        self.assertTrue(ok)  # Owner matrix: merchant E0 publishes the price without a discount claim
 
     def test_same_sku_collects_spaced_history_and_detects_price_drop(self):
         e = D.parse_catalog(markup(schema(price="200")), BASE)[0]
