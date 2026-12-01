@@ -39,6 +39,8 @@ def decode(data):
         raise ValueError('invalid audit schema')
     if len(doc['rows'])>MAX_ROWS: raise ValueError('audit row limit')
     for row in doc['rows']:
+        if 'tier_b' in row and (row['tier_b'] is not True or row.get('tier_b_rule') not in ('a','b','c')):
+            raise ValueError('invalid tier_b audit rule')
         if row.get('discount_evidence') is not None:
             discount_basis.validate_evidence(row['discount_evidence'])
         status=row.get('weight_status')
@@ -118,6 +120,8 @@ class Ledger:
     def set_evidence(self, d, info):
         payload = {k: copy.deepcopy(info[k]) for k in ('facts','basis','status','extreme_claim')}
         self.evidence[id(d)] = discount_basis.validate_evidence(payload)
+        if info.get('tier_b_rule') in ('a','b','c'):
+            self.evidence[id(d)]['tier_b_rule_internal'] = info['tier_b_rule']
 
     def record_redacted(self, d, decision, reason=''):
         self.record(d, decision, self.redact(reason))
@@ -150,7 +154,10 @@ class Ledger:
                  'title':d.get('title',''),'decision':decision,'reason':reason,'rules_version':self.rules}
             row['weight_status']=W.status(d)
             if id(d) in self.evidence:
-                row['discount_evidence'] = self.evidence[id(d)]
+                evidence=dict(self.evidence[id(d)])
+                rule=evidence.pop('tier_b_rule_internal',None)
+                row['discount_evidence'] = evidence
+                if rule:row.update(tier_b=True,tier_b_rule=rule)
             for k,n in LIMITS.items():row[k]=str(row.get(k,''))[:n]
             for k in ('price','was','seen_ts','published_ts'):
                 if not number(row.get(k)):row[k]=None

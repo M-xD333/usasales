@@ -29,7 +29,7 @@ def test_trusted_community_missing_votes_and_uncached_pages_do_not_block():
     assert run(candidate('community',None))[1].call_count==1
     assert run(candidate('community',0))[1].call_count==1
     assert run(candidate(),lambda _:offer('bestbuy.com',700))[1].call_count==1
-    assert run(candidate('unvetted'))[1].call_count==0
+    assert run(candidate('unvetted'))[1].call_count==1  # tier_b rule a, category thresholds pass
 
 
 def test_roundup_secondary_bestbuy_link_is_not_primary_offer():
