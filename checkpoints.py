@@ -25,6 +25,11 @@ def validate_state(state):
     for key in ('posted', 'processed', 'pending', 'sources', 'assessment_cache', 'price_events', 'publication_history'):
         if key in state and not isinstance(state[key], dict):
             raise CheckpointError('invalid state field: ' + key)
+    for value in state.get('sources', {}).values():
+        if isinstance(value, dict) and 'discord_cursor' in value:
+            import discord_signals
+            if not discord_signals.valid_cursor(value['discord_cursor']):
+                value.pop('discord_cursor')  # optional cursor: re-read the latest batch, keep delivery facts
     if 'verification_cache' in state:
         import background_verification as V
         try:V.validate(state['verification_cache'])

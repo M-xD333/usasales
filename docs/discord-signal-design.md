@@ -1,6 +1,6 @@
-# Discord: только дизайн, OFF
+# Discord: источник discord-bapcs, OFF до Variable
 
-Сборщик не реализован, Discord-запросов нет. Только официальный Follow announcement-канала в собственный сервер владельца и чтение владельческим bot account. User token/self-bot, чтение чужого сервера напрямую, обход отсутствующего Follow/прав доступа запрещены.
+Источник `discord-bapcs` (type=discord, trust=unvetted) активен только при Variable `DISCORD_SIGNALS_ENABLED=1` **и** Secret `DISCORD_BOT_TOKEN`; `DISABLE_SOURCES=discord-bapcs` выключает его. Только официальный Follow announcement-канала в собственный сервер владельца и чтение владельческим bot account. User token/self-bot, чтение чужого сервера напрямую, обход отсутствующего Follow/прав доступа запрещены.
 
 ## Ручные шаги владельца
 
@@ -15,3 +15,11 @@
 9. Включение только отдельным будущим PR после owner setup/проверки прав. Сейчас нет runtime collector, новых env-secret bindings, каналов, токенов и публикаций Discord.
 
 Официальные источники проверены 2026-11-27: [Following FAQ](https://support.discord.com/hc/en-us/articles/360028384531-Channel-Following-FAQ), [Announcement FAQ](https://support.discord.com/hc/en-us/articles/360032008192-Announcement-Channel-FAQ), [Message Content / Privileged Intents](https://support-dev.discord.com/hc/en-us/articles/6207308062871-What-are-Privileged-Intents). Для небольшого проекта отдельный постоянный сервер не обязателен: возможен ограниченный scheduled read; это проектирование, а не уже включённая интеграция.
+
+## Состояние на 2026-12-17
+
+Владелец выполнил шаги 1–4: свой сервер, канал-приёмник, Follow канала #buildapcsales сервера Build a PC Sales (сервер сам помечает его как followable announcement channel; это кросспост r/buildapcsales), приватный бот (Public Bot OFF, без install link), Message Content Intent ON, права только View Channel + Read Message History. ID — в Variables, токен — только GitHub Secret `DISCORD_BOT_TOKEN`.
+
+`discord_signals.fetch()` — один GET последних ≤50 сообщений после cursor, Bot-авторизация, 429/ошибки сохраняют cursor и не повторяются. `signal()` даёт только title, заявленную цену (неоднозначная → None), category hint, прямой merchant URL через `store_links.merchant_url` и короткие ссылки как непроверенные кандидаты, без сетевого раскрытия. Реакции Discord не являются голосами и не копируются; `verified=False`.
+
+Подключение (RULES_VERSION=17): опрос не чаще 900 с (1800 после ошибки) через `sources.fetch_discord`; cursor хранится в `state.sources['discord-bapcs'].discord_cursor`, невалидный отбрасывается при validate, merge никогда не уводит его назад. Сообщение → обычная feed-запись (цена из заголовка, `price_origin=feed`, `community_score=None`) и дальше проходит все правила unvetted: tier_b caps/audit, discount_basis, history, дедупликация. Семья tier_b — `buildapcsales` (та же, что Reddit), поэтому Discord+Reddit не считаются двумя независимыми подтверждениями. Workflow прокидывает `DISCORD_BOT_TOKEN` (Secret), `DISCORD_SIGNALS_ENABLED` (Variable, по умолчанию 0) и необязательный `DISCORD_SIGNALS_CHANNEL_ID` (по умолчанию #deals-feed владельца). Новое env требует нового workflow run. Тесты: `tests/test_discord_signals.py`.
