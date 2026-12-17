@@ -79,6 +79,7 @@ jobs:
           CHANNEL_LINK: ${{ secrets.CHANNEL_LINK }}
           REDDIT_CLIENT_ID: ${{ secrets.REDDIT_CLIENT_ID }}
           REDDIT_CLIENT_SECRET: ${{ secrets.REDDIT_CLIENT_SECRET }}
+          BESTBUY_API_KEY: ${{ secrets.BESTBUY_API_KEY }}
           # Необязательные настройки: Settings -> Secrets and variables -> Actions -> Variables
           ENABLE_SOURCES: ${{ vars.ENABLE_SOURCES }}
           DISABLE_SOURCES: ${{ vars.DISABLE_SOURCES }}
