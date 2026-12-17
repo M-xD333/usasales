@@ -1,6 +1,6 @@
-# Discord: только дизайн, OFF
+# Discord: сборщик OFF
 
-Сборщик не реализован, Discord-запросов нет. Только официальный Follow announcement-канала в собственный сервер владельца и чтение владельческим bot account. User token/self-bot, чтение чужого сервера напрямую, обход отсутствующего Follow/прав доступа запрещены.
+Сборщик `discord_signals.py` есть, но выключен (`DISCORD_SIGNALS_ENABLED=0`) и не зарегистрирован в публикационном цикле; Discord-запросов из бота нет. Только официальный Follow announcement-канала в собственный сервер владельца и чтение владельческим bot account. User token/self-bot, чтение чужого сервера напрямую, обход отсутствующего Follow/прав доступа запрещены.
 
 ## Ручные шаги владельца
 
@@ -15,3 +15,11 @@
 9. Включение только отдельным будущим PR после owner setup/проверки прав. Сейчас нет runtime collector, новых env-secret bindings, каналов, токенов и публикаций Discord.
 
 Официальные источники проверены 2026-11-27: [Following FAQ](https://support.discord.com/hc/en-us/articles/360028384531-Channel-Following-FAQ), [Announcement FAQ](https://support.discord.com/hc/en-us/articles/360032008192-Announcement-Channel-FAQ), [Message Content / Privileged Intents](https://support-dev.discord.com/hc/en-us/articles/6207308062871-What-are-Privileged-Intents). Для небольшого проекта отдельный постоянный сервер не обязателен: возможен ограниченный scheduled read; это проектирование, а не уже включённая интеграция.
+
+## Состояние на 2026-12-17
+
+Владелец выполнил шаги 1–4: свой сервер, канал-приёмник, Follow канала #buildapcsales сервера Build a PC Sales (сервер сам помечает его как followable announcement channel; это кросспост r/buildapcsales), приватный бот (Public Bot OFF, без install link), Message Content Intent ON, права только View Channel + Read Message History. ID — в Variables, токен — только GitHub Secret `DISCORD_BOT_TOKEN`.
+
+`discord_signals.fetch()` — один GET последних ≤50 сообщений после cursor, Bot-авторизация, 429/ошибки сохраняют cursor и не повторяются. `signal()` даёт только title, заявленную цену (неоднозначная → None), category hint, прямой merchant URL через `store_links.merchant_url` и короткие ссылки как непроверенные кандидаты, без сетевого раскрытия. Реакции Discord не являются голосами и не копируются; `verified=False`.
+
+Не сделано (отдельное решение владельца): persisted cursor в checkpoint (validate/load/merge), вызов из прохода не чаще 900 с, проверка карточки магазина и env binding в workflow. Тесты: `tests/test_discord_signals.py`.
