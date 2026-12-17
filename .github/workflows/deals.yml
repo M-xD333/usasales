@@ -79,6 +79,10 @@ jobs:
           CHANNEL_LINK: ${{ secrets.CHANNEL_LINK }}
           REDDIT_CLIENT_ID: ${{ secrets.REDDIT_CLIENT_ID }}
           REDDIT_CLIENT_SECRET: ${{ secrets.REDDIT_CLIENT_SECRET }}
+          # Discord: только свой канал-приёмник (Follow); включается Variable DISCORD_SIGNALS_ENABLED=1
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_SIGNALS_ENABLED: ${{ vars.DISCORD_SIGNALS_ENABLED || '0' }}
+          DISCORD_SIGNALS_CHANNEL_ID: ${{ vars.DISCORD_SIGNALS_CHANNEL_ID }}
           # Необязательные настройки: Settings -> Secrets and variables -> Actions -> Variables
           ENABLE_SOURCES: ${{ vars.ENABLE_SOURCES }}
           DISABLE_SOURCES: ${{ vars.DISABLE_SOURCES }}

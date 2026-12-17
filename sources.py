@@ -15,6 +15,7 @@ import product_images
 import merchant_http
 import market_prices
 import zlib
+import discord_signals
 
 BROWSER_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
@@ -55,7 +56,7 @@ class Source:
     id: str
     name: str
     url: str
-    type: str = "rss"              # rss | reddit | store
+    type: str = "rss"              # rss | reddit | store | discord
     trust: str = "unvetted"        # curated | editorial | unvetted | community
     enabled: bool = True           # включён по умолчанию; остальные — через ENABLE_SOURCES
     publish: bool = True           # False = только наблюдение за ценами
@@ -97,6 +98,8 @@ SOURCES = [
            note="условия DealNews: не менять содержимое/ссылки, обязательная атрибуция. Включать только осознанно"),
     Source("reddit-buildapcsales", "Reddit r/buildapcsales", "reddit://buildapcsales", type="reddit", trust="community",
            note="нужны REDDIT_CLIENT_ID и REDDIT_CLIENT_SECRET (одобренный доступ)"),
+    Source("discord-bapcs", "Discord Build a PC Sales", "discord://deals-feed", type="discord", trust="unvetted",
+           note="только свой канал-приёмник через Follow; нужны DISCORD_SIGNALS_ENABLED=1 и DISCORD_BOT_TOKEN"),
     # Direct catalogs are enabled independently of the optional aggregator list.
     *[Source(sid, name, url, type="store", trust="merchant", allow_undated=True)
       for sid, name, url in [
@@ -155,6 +158,8 @@ def active_sources(env=None, log=print):
             except ConfigError as ex:
                 log(f"[WARN] {ex}. Reddit отключён.")
                 continue
+        if s.type == "discord" and not discord_signals.configured(env):
+            continue
         out.append(s)
     return out
 
@@ -200,6 +205,7 @@ class FetchResult:
     last_modified: str = ""
     bozo: bool = False
     next_poll: float = 0
+    cursor: str | None = None
 
 
 def _get(url, headers, session, attempts=2, **kw):
@@ -328,6 +334,29 @@ def fetch_store(source, cond=None, session=requests):
     return res
 
 
+def fetch_discord(source, cond=None, session=requests, env=None):
+    """Bounded read of the owner's Follow destination channel; cursor travels in FetchResult."""
+    res, t0 = FetchResult(source), time.monotonic()
+    state = cond or {}
+    interval = 1800 if state.get("errors", 0) else discord_signals.MIN_INTERVAL_SECONDS
+    if time.time() - state.get("last_attempt", 0) < interval:
+        res.not_modified, res.next_poll = True, state.get("last_attempt", 0) + interval
+        return res
+    cursor = state.get("discord_cursor")
+    try:
+        out = discord_signals.fetch(after=cursor if discord_signals.valid_cursor(cursor) else None,
+                                    session=session, env=env)
+    except ValueError as ex:
+        out = {"signals": [], "cursor": None, "notes": [str(ex)]}
+    res.cursor = out.get("cursor")
+    res.entries = [discord_signals.entry(s) for s in out.get("signals", [])]
+    if out.get("notes"):
+        res.error = "Discord: " + "; ".join(out["notes"])
+    res.status = 200 if not out.get("notes") else None
+    res.seconds = time.monotonic() - t0
+    return res
+
+
 def fetch_market_product(url, session=requests):
     """Read an exact merchant product page; never trust a feed's advertised price."""
     url = market_prices.canonical_url(url)
@@ -358,6 +387,8 @@ def fetch_market_product(url, session=requests):
 
 
 def fetch_one(source, cond=None):
+    if source.type == "discord":
+        return fetch_discord(source, cond)
     if source.type == "store":
         return fetch_store(source, cond)
     return fetch_reddit(source) if source.type == "reddit" else fetch_rss(source, cond)

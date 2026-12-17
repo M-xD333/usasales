@@ -56,7 +56,7 @@ RULES.update(gadget_categories.RULES)
 DEFAULT_RULE = (30, 20)
 INFLATE_FACTOR = 3.0    # заявленная «старая» цена > 3× медианы наших наблюдений = подозрительна
 MAX_SANE_DISCOUNT = 85  # скидка больше — скорее ошибка разбора
-RULES_VERSION = 16
+RULES_VERSION = 17
 PARSER_VERSION = 13
 
 
@@ -1059,11 +1059,13 @@ def main(argv=None):
     deals = []
     for r in results:
         st = state["sources"].setdefault(r.source.id, {})
-        if r.source.type == "store" and r.not_modified:
+        if r.source.type in ("store", "discord") and r.not_modified:
             # Preserve the previous error/backoff state during the cache interval.
             continue
-        if r.source.type == "store" and not r.not_modified:
+        if r.source.type in ("store", "discord") and not r.not_modified:
             st["last_attempt"] = now
+        if r.source.type == "discord" and r.cursor:
+            st["discord_cursor"] = r.cursor
         if r.error:
             st["errors"] = st.get("errors", 0) + 1
         else:
