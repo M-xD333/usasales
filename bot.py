@@ -57,7 +57,7 @@ DEFAULT_RULE = (30, 20)
 INFLATE_FACTOR = 3.0    # заявленная «старая» цена > 3× медианы наших наблюдений = подозрительна
 MAX_SANE_DISCOUNT = 85  # скидка больше — скорее ошибка разбора
 RULES_VERSION = 15
-PARSER_VERSION = 12
+PARSER_VERSION = 13
 
 
 def env_int(name, default):
@@ -231,7 +231,7 @@ CLASSIFY = [
     ("mobo", r"motherboard"),
     ("nas", r"\bnas\b|network attached"),
     ("ext_storage", r"external (?:ssd|hard drive|hdd|drive|storage)|portable ssd|flash drive|usb drive|micro ?sd|sd card|memory card"),
-    ("networking", r"\brouter\b|\bmesh\b|wi-?fi[^\n]{0,15}\b(?:adapter|extender|access point)\b|network switch|ethernet switch|\bnic\b|network card|access point|\bmodem\b|powerline"),
+    ("networking", r"\brouter\b|\bmesh\s+(?:wi-?fi|routers?|systems?|networks?|nodes?)\b|\bwi-?fi\s*\d*e?\s+mesh\b|wi-?fi[^\n]{0,15}\b(?:adapter|extender|access point)\b|network switch|ethernet switch|\bnic\b|network card|access point|\bmodem\b|powerline"),
     ("capture", r"capture card"),
     ("dock", r"docking station|\bdock\b|usb[- ]?c? hub|\busb hub|thunderbolt dock|\badapter\b"),
     ("webcam", r"webcam"),
@@ -767,7 +767,10 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
     pending = {offer_queue.pkey(d): d for d in deals}
     state['pending'] = pending
     for d in deals:
-        if weight_reader and not dry: weight_reader.request(d)
+        if weight_reader and not dry:
+            # A link resolved by the previous post-send check lets the weight page load before send.
+            resolved=None if verification.local_link(d) else store_links.merchant_url(verification.cached(verification_cache,d,now).get('link'))
+            weight_reader.request(dict(d,url=resolved) if resolved else d)
         q = d.setdefault('_queue', {'status': 'queued', 'attempts': 0, 'retry_at': 0})
         rev = offer_queue.revision(d, cfg, RULES_VERSION, PARSER_VERSION)
         if q.get('revision') != rev:
@@ -887,7 +890,7 @@ def process(deals, state, hist, now, cfg, send, dry=False, save_state=None, save
         if not direct:
             direct=verification.local_link(d) or store_links.merchant_url(cached_check.get('link'))
         if not direct:
-            defer(d, key, 'ждут прямой ссылки магазина')
+            defer(d, key, verification.LINK_WAIT)
             stats['ждут прямой ссылки магазина'] += 1
             continue
         d['url'] = direct
