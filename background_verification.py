@@ -31,6 +31,13 @@ def local_link(deal):
     return next(iter(candidates)) if len(candidates)==1 else None
 
 
+LINK_WAIT='ждут прямой ссылки магазина'
+
+
+def waiting_link(deal):
+    return (deal.get('_queue') or {}).get('reason')==LINK_WAIT and not local_link(deal)
+
+
 def key(deal):
     import discount_basis as B
     direct=local_link(deal)
@@ -101,7 +108,7 @@ def _worker(path,deals,market,cache,now,budget):
             save()  # A killed request leaves unknown, never contradiction.
             direct=local_link(deal)
             if not direct:
-                direct=L.resolve_store_url(deal.get('url'),(),deal.get('discuss',''),budget=min(2,max(0,deadline-time.monotonic())))
+                direct=L.resolve_store_url(deal.get('url'),tuple(deal.get('store_candidates') or ()),deal.get('discuss',''),budget=min(2,max(0,deadline-time.monotonic())))
             if direct:
                 rec['link']=direct
                 market.verify(direct,force_refresh=True)
@@ -121,17 +128,30 @@ def _worker(path,deals,market,cache,now,budget):
     finally:signal.setitimer(signal.ITIMER_REAL,0)
 
 
-def run(deals,state,market,now,*,prices=None,weights=None,budget=BUDGET,log=print,classify=None):
-    if not market:return
-    try:cache=compact(state.setdefault('verification_cache',empty()),now)
-    except (AttributeError,ValueError,TypeError):
-        cache=empty();log('[VERIFY] invalid optional cache ignored; delivery facts preserved')
-    unique={key(d):d for d in deals if d.get('cat') not in ('other','review') and not d.get('expired')}
+def order_targets(deals,cache,now):
+    unique={}
+    for d in deals:
+        if d.get('cat') in ('other','review') or d.get('expired'):continue
+        k=key(d)
+        # A fresh feed copy of the same offer must not hide its queued link-wait state.
+        if k not in unique or not waiting_link(unique[k]):unique[k]=d
     ordered=sorted(unique)
     cursor=cache.get('cursor','')
     ordered=[k for k in ordered if k>cursor]+[k for k in ordered if k<=cursor]
     targets=[unique[k] for k in ordered]
     targets=[d for d in targets if now-cache['entries'].get(key(d),{}).get('at',0)>=600]
+    # Offers that already passed assessment and wait only for a direct link go first, newest first;
+    # the cursor order is kept for the rest (stable sort).
+    targets.sort(key=lambda d:(0,-(d.get('published_ts') or 0)) if waiting_link(d) else (1,0))
+    return targets
+
+
+def run(deals,state,market,now,*,prices=None,weights=None,budget=BUDGET,log=print,classify=None):
+    if not market:return
+    try:cache=compact(state.setdefault('verification_cache',empty()),now)
+    except (AttributeError,ValueError,TypeError):
+        cache=empty();log('[VERIFY] invalid optional cache ignored; delivery facts preserved')
+    targets=order_targets(deals,cache,now)
     if not targets:return
     context=MP.get_context('fork' if 'fork' in MP.get_all_start_methods() else 'spawn')
     with tempfile.TemporaryDirectory(prefix='usasales-post-check-') as tmp:

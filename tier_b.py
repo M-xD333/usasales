@@ -11,6 +11,10 @@ import re
 
 MAX_BYTES = 350_000
 MAX_SEEN = 1200
+# Rule c (price not above an earlier sighting) is the weakest signal: its own small daily share.
+C_DAY_CAP = 3
+# Validation allows 100 reservations; rule a stays below that.
+A_CEILING = 90
 
 
 def family(source):
@@ -145,20 +149,34 @@ class Policy:
             self.events.append((f,'hold окончен, повтор с половинными лимитами'))
             self.log('[TIER_B] '+f+': hold окончен, повтор с половинными лимитами')
         reservations=list(self.state['reservations'].values())
-        cap=max(1,self.hour_cap//2) if rec.get('retry') else self.hour_cap
-        daily=max(1,self.day_cap//2) if rec.get('retry') else self.day_cap
-        if len(reservations)>=self.day_cap:return None,'tier_b: общий дневной лимит'
-        if rec.get('retry') and sum(r['family']==f for r in reservations)>=daily:
-            return None,'tier_b: половинный дневной лимит семьи'
-        if sum(r['family']==f and self.now-r['at']<3600 for r in reservations)>=cap:
-            return None,'tier_b: часовой лимит семьи'
         rule='a' if info.get('_threshold_ok') else None
         key=product_key(deal)
         records=self.state['seen'].get(key,{}) if key else {}
         matching=[r for r in records.values() if 0<=self.now-r['at']<=21600 and abs(r['price']-deal['price'])<=deal['price']*.01]
         if not rule and len(matching)>=2:rule='b'
         if not rule and key and history.get('n',0)>=1 and _num(history.get('min')) and deal['price']<=history['min']:rule='c'
-        return (rule,'tier_b: правило '+rule) if rule else (None,'tier_b: ждут оснований a/b/c')
+        if not rule:return None,'tier_b: ждут оснований a/b/c'
+        if rule=='a':
+            # A discount that meets both category thresholds is a real deal: the b/c quota never blocks it.
+            # Only a storage-safety ceiling far above observed volume applies.
+            if len(reservations)>=A_CEILING:return None,'tier_b: предохранитель числа резерваций'
+            if rec.get('retry'):
+                # A family back from a bad-rate hold stays on half caps for every rule.
+                own=[r for r in reservations if r['family']==f]
+                if len(own)>=max(1,self.day_cap//2):return None,'tier_b: половинный дневной лимит семьи'
+                if sum(self.now-r['at']<3600 for r in own)>=max(1,self.hour_cap//2):return None,'tier_b: часовой лимит семьи'
+            return rule,'tier_b: правило a'
+        weak=[r for r in reservations if r.get('rule')!='a']
+        cap=max(1,self.hour_cap//2) if rec.get('retry') else self.hour_cap
+        daily=max(1,self.day_cap//2) if rec.get('retry') else self.day_cap
+        if len(weak)>=self.day_cap:return None,'tier_b: общий дневной лимит'
+        if rule=='c' and sum(r.get('rule')=='c' for r in weak)>=C_DAY_CAP:
+            return None,'tier_b: дневной лимит правила c'
+        if rec.get('retry') and sum(r['family']==f for r in weak)>=daily:
+            return None,'tier_b: половинный дневной лимит семьи'
+        if sum(r['family']==f and self.now-r['at']<3600 for r in weak)>=cap:
+            return None,'tier_b: часовой лимит семьи'
+        return rule,'tier_b: правило '+rule
 
     def reserve(self,deal,rule):
         key=product_key(deal);f=family(deal['source_id'])
@@ -171,6 +189,8 @@ class Policy:
 
     def published_offer(self,rid):
         self.state['audits'][rid]=dict(self.state['reservations'][rid]);self.published+=1
+        while len(self.state['audits'])>200:  # validation cap; the oldest pending audit yields
+            self.state['audits'].pop(min(self.state['audits'],key=lambda k:self.state['audits'][k]['at']))
 
     def audit(self,deal,info,history):
         key=product_key(deal)
