@@ -1,6 +1,6 @@
-# Discord: сборщик OFF
+# Discord: источник discord-bapcs, OFF до Variable
 
-Сборщик `discord_signals.py` есть, но выключен (`DISCORD_SIGNALS_ENABLED=0`) и не зарегистрирован в публикационном цикле; Discord-запросов из бота нет. Только официальный Follow announcement-канала в собственный сервер владельца и чтение владельческим bot account. User token/self-bot, чтение чужого сервера напрямую, обход отсутствующего Follow/прав доступа запрещены.
+Источник `discord-bapcs` (type=discord, trust=unvetted) активен только при Variable `DISCORD_SIGNALS_ENABLED=1` **и** Secret `DISCORD_BOT_TOKEN`; `DISABLE_SOURCES=discord-bapcs` выключает его. Только официальный Follow announcement-канала в собственный сервер владельца и чтение владельческим bot account. User token/self-bot, чтение чужого сервера напрямую, обход отсутствующего Follow/прав доступа запрещены.
 
 ## Ручные шаги владельца
 
@@ -22,4 +22,4 @@
 
 `discord_signals.fetch()` — один GET последних ≤50 сообщений после cursor, Bot-авторизация, 429/ошибки сохраняют cursor и не повторяются. `signal()` даёт только title, заявленную цену (неоднозначная → None), category hint, прямой merchant URL через `store_links.merchant_url` и короткие ссылки как непроверенные кандидаты, без сетевого раскрытия. Реакции Discord не являются голосами и не копируются; `verified=False`.
 
-Не сделано (отдельное решение владельца): persisted cursor в checkpoint (validate/load/merge), вызов из прохода не чаще 900 с, проверка карточки магазина и env binding в workflow. Тесты: `tests/test_discord_signals.py`.
+Подключение (RULES_VERSION=17): опрос не чаще 900 с (1800 после ошибки) через `sources.fetch_discord`; cursor хранится в `state.sources['discord-bapcs'].discord_cursor`, невалидный отбрасывается при validate, merge никогда не уводит его назад. Сообщение → обычная feed-запись (цена из заголовка, `price_origin=feed`, `community_score=None`) и дальше проходит все правила unvetted: tier_b caps/audit, discount_basis, history, дедупликация. Семья tier_b — `buildapcsales` (та же, что Reddit), поэтому Discord+Reddit не считаются двумя независимыми подтверждениями. Workflow прокидывает `DISCORD_BOT_TOKEN` (Secret), `DISCORD_SIGNALS_ENABLED` (Variable, по умолчанию 0) и необязательный `DISCORD_SIGNALS_CHANNEL_ID` (по умолчанию #deals-feed владельца). Новое env требует нового workflow run. Тесты: `tests/test_discord_signals.py`.

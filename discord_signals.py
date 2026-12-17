@@ -1,4 +1,4 @@
-"""Read-only Discord signal adapter; OFF by default and not registered in the publishing loop.
+"""Read-only Discord signal adapter; OFF unless DISCORD_SIGNALS_ENABLED=1 and a Bot token are set.
 
 Reads only the owner's own destination channel, which receives posts through the official
 Channel Following (Follow) of a source announcement channel. Uses a Bot token from the
@@ -9,6 +9,7 @@ are not copied anywhere, and reactions are not community votes.
 """
 import os
 import re
+from datetime import datetime
 
 import requests
 
@@ -16,6 +17,7 @@ import store_links
 
 API = 'https://discord.com/api/v10'
 MIN_INTERVAL_SECONDS = 900
+DEFAULT_CHANNEL_ID = '1583078039296811039'  # owner's #deals-feed (Follow of Build a PC Sales #buildapcsales)
 BATCH_LIMIT = 50
 _SNOWFLAKE = re.compile(r'[0-9]{15,22}')
 _PRICE = re.compile(r'\$\s?([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?)')
@@ -26,6 +28,22 @@ _URL = re.compile(r'https?://[^\s<>()"]+')
 def enabled(env=None):
     env = os.environ if env is None else env
     return str(env.get('DISCORD_SIGNALS_ENABLED', '0')).strip().lower() in ('1', 'true', 'yes')
+
+
+def configured(env=None):
+    env = os.environ if env is None else env
+    return enabled(env) and bool(str(env.get('DISCORD_BOT_TOKEN') or '').strip())
+
+
+def valid_cursor(value):
+    return value is None or bool(_SNOWFLAKE.fullmatch(str(value)))
+
+
+def _timestamp(value):
+    try:
+        return datetime.fromisoformat(str(value).replace('Z', '+00:00')).timestamp()
+    except (TypeError, ValueError):
+        return None
 
 
 def _price(text):
@@ -53,6 +71,7 @@ def signal(message):
         'title': title[:300],
         'category_hint': cat.group(1).strip().lower() if cat else None,
         'stated_price': _price(title),
+        'published_ts': _timestamp(message.get('timestamp')),
         'merchant_url': merchant,
         # Short or unknown links (a.co, amzn.to) are kept for later resolution; no network here.
         'store_candidates': candidates[:5],
@@ -67,7 +86,7 @@ def fetch(channel_id=None, after=None, token=None, session=requests, env=None):
     if not enabled(env):
         return {'enabled': False, 'signals': [], 'cursor': after, 'notes': ['DISCORD_SIGNALS_ENABLED off; no request']}
     token = token if token is not None else env.get('DISCORD_BOT_TOKEN')
-    channel_id = str(channel_id if channel_id is not None else env.get('DISCORD_SIGNALS_CHANNEL_ID', ''))
+    channel_id = str(channel_id if channel_id is not None else (env.get('DISCORD_SIGNALS_CHANNEL_ID') or DEFAULT_CHANNEL_ID))
     if not token or not _SNOWFLAKE.fullmatch(channel_id):
         return {'enabled': True, 'signals': [], 'cursor': after, 'notes': ['token or channel id missing; no request']}
     if after is not None and not _SNOWFLAKE.fullmatch(str(after)):
@@ -93,3 +112,13 @@ def fetch(channel_id=None, after=None, token=None, session=requests, env=None):
     cursor = str(max(ids + ([int(after)] if after else []))) if ids else after
     signals = [s for s in (signal(m) for m in sorted(data, key=lambda m: int(m.get('id', 0)) if isinstance(m, dict) and _SNOWFLAKE.fullmatch(str(m.get('id', ''))) else 0)) if s]
     return {'enabled': True, 'signals': signals, 'cursor': cursor, 'notes': []}
+
+
+def entry(sig):
+    """Map a signal to a normalized feed entry: an unverified hint, price taken only from the title."""
+    url = sig.get('merchant_url') or next(iter(sig.get('store_candidates') or []), '')
+    return {'item_id': 'discord:' + sig['message_id'], 'url': url, 'discuss_url': '',
+            'store_candidates': list(sig.get('store_candidates') or []), 'image_url': None,
+            'title': sig['title'], 'summary': '', 'published_ts': sig.get('published_ts'),
+            'expired': bool(re.search(r'\b(expired|sold out|out of stock|oos)\b', sig['title'], re.I)),
+            'community_score': None, 'flair': ''}

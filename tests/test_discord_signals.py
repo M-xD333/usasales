@@ -17,7 +17,7 @@ NEWEGG = msg(1583100000000000001,
 SHORT = msg(1583100000000000002, '[Thermal Grease] COXBYTE LTP-30 Liquid Thermal Pad - $19.99', 'https://a.co/d/abcdEFG')
 
 
-def test_off_by_default_makes_no_request():
+def test_off_by_default_makes_no_request():  # noqa
     s = Mock()
     r = D.fetch(session=s, env={'DISCORD_BOT_TOKEN': 'x', 'DISCORD_SIGNALS_CHANNEL_ID': '1583078039296811039'})
     assert r['enabled'] is False and r['signals'] == []
@@ -76,3 +76,59 @@ def test_rate_limit_and_errors_keep_cursor():
 def test_invalid_messages_ignored():
     assert D.signal({'id': 'x', 'content': 'a'}) is None
     assert D.signal({'id': '1583100000000000009', 'content': '', 'embeds': []}) is None
+
+
+# ---- integration with the source loop ----
+import time
+
+import checkpoints as C
+import sources as S
+import state_merge as M
+import tier_b
+
+
+def test_source_inactive_without_flag_and_token():
+    ids = lambda env: {s.id for s in S.active_sources(env, log=lambda *_: None)}
+    assert 'discord-bapcs' not in ids({})
+    assert 'discord-bapcs' not in ids({'DISCORD_SIGNALS_ENABLED': '1'})
+    assert 'discord-bapcs' not in ids({'DISCORD_BOT_TOKEN': 'x'})
+    assert 'discord-bapcs' in ids({'DISCORD_SIGNALS_ENABLED': '1', 'DISCORD_BOT_TOKEN': 'x'})
+    assert 'discord-bapcs' not in ids({'DISCORD_SIGNALS_ENABLED': '1', 'DISCORD_BOT_TOKEN': 'x', 'DISABLE_SOURCES': 'discord-bapcs'})
+
+
+def test_fetch_discord_respects_interval_and_carries_cursor():
+    src = next(s for s in S.SOURCES if s.id == 'discord-bapcs')
+    s = Mock()
+    r = S.fetch_discord(src, {'last_attempt': time.time()}, session=s, env=ON)
+    assert r.not_modified and not s.get.called
+    s.get.return_value.status_code = 200
+    s.get.return_value.json.return_value = [dict(NEWEGG, timestamp='2026-12-17T05:00:00+00:00')]
+    r = S.fetch_discord(src, {'discord_cursor': '1583100000000000000'}, session=s, env=ON)
+    assert r.cursor == '1583100000000000001' and not r.error
+    e = r.entries[0]
+    assert e['item_id'] == 'discord:1583100000000000001' and e['community_score'] is None
+    assert e['url'].startswith('https://www.newegg.com/p/') and e['published_ts'] == 1797483600.0
+
+
+def test_discord_deal_is_unvetted_feed_price():
+    import bot
+    src = next(s for s in S.SOURCES if s.id == 'discord-bapcs')
+    d = bot.make_deal(D.entry(D.signal(NEWEGG)), src, 1797483600.0)
+    assert d['trust'] == 'unvetted' and d['price'] == 49.99 and d['price_origin'] == 'feed'
+    assert d['community_score'] is None and d['discuss'] == ''
+
+
+def test_discord_and_reddit_are_one_tier_b_family():
+    assert tier_b.family('discord-bapcs') == tier_b.family('reddit-buildapcsales') == 'buildapcsales'
+    assert tier_b.family('sd-hot') == 'slickdeals'
+
+
+def test_cursor_validate_and_merge_never_moves_back():
+    st = {'sources': {'discord-bapcs': {'last_attempt': 5, 'discord_cursor': 'bad'}}}
+    C.validate_state(st)
+    assert 'discord_cursor' not in st['sources']['discord-bapcs']
+    remote = {'sources': {'discord-bapcs': {'last_attempt': 10, 'discord_cursor': '1583100000000000001'}}}
+    local = {'sources': {'discord-bapcs': {'last_attempt': 20, 'discord_cursor': '1583100000000000009'}}}
+    assert M.merge_state(remote, local)['sources']['discord-bapcs']['discord_cursor'] == '1583100000000000009'
+    remote['sources']['discord-bapcs']['last_attempt'] = 30
+    assert M.merge_state(remote, local)['sources']['discord-bapcs']['discord_cursor'] == '1583100000000000009'

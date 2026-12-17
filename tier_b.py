@@ -20,6 +20,8 @@ A_CEILING = 90
 def family(source):
     source = source.lower()
     if source.startswith('sd-') or 'slickdeals' in source:return 'slickdeals'
+    # The Discord Follow channel is a crosspost of r/buildapcsales: one family, not an independent second.
+    if 'buildapcsales' in source or source.startswith('discord-bapcs'):return 'buildapcsales'
     for word in ('techbargains','bensbargains','9to5toys','tomshardware'):
         if word in source:return word
     return source[:64]

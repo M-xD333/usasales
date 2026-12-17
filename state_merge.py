@@ -18,6 +18,12 @@ def merge_state(remote, local):
         for key, value in local.get(name, {}).items():
             if value.get(stamp, 0) >= out[name].get(key, {}).get(stamp, 0):
                 out[name][key] = value
+    for key in set(remote.get('sources', {})) & set(local.get('sources', {})):
+        cursors = [v.get('discord_cursor') for v in (remote['sources'][key], local['sources'][key])
+                   if isinstance(v, dict) and str(v.get('discord_cursor') or '').isdigit()]
+        if cursors:
+            # Never move the Discord cursor backwards when an older writer wins the timestamp merge.
+            out['sources'][key] = dict(out['sources'][key], discord_cursor=max(cursors, key=int))
     out['publication_history'] = P.merge(remote.get('publication_history', {}), local.get('publication_history', {}))
     candidates = Q.merge_latest(list(local.get('pending', {}).values()), remote.get('pending', {}))
     out['pending'] = {}
