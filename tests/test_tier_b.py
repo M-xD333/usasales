@@ -26,15 +26,32 @@ def test_corrob_independent_family_not_sd_feeds():
 
 
 def test_history_low_n1_and_three_hour_twelve_day_caps():
+    # Owner decision 2026-12-17: caps apply to b/c only; rule c has its own 3/day share.
     p=T.Policy(T.empty(),NOW);d=deal()
     assert p.choose(d,info(),{'n':1,'min':100})[0]=='c'
     for i in range(3):
-        d['id']=str(i);assert p.choose(d,info(threshold=True),{})[0]=='a';p.reserve(d,'a')
-    assert p.choose(d,info(threshold=True),{})[0] is None
+        d['id']=str(i);assert p.choose(d,info(),{'n':1,'min':100})[0]=='c';p.reserve(d,'c')
+    assert p.choose(deal('techbargains'),info(),{'n':1,'min':100}) == (None,'tier_b: дневной лимит правила c')
+    assert p.choose(deal('techbargains'),info(threshold=True),{})[0]=='a'
     for i in range(9):
-        d.update(source_id='family'+str(i),id=str(i+3));p.reserve(d,'a')
-    assert p.choose(deal('new-family'),info(threshold=True),{})[0] is None
-    assert T.Policy(p.state,NOW+86401).choose(deal(),info(threshold=True),{})[0]=='a'
+        d.update(source_id='family'+str(i),id=str(i+3));p.reserve(d,'b')
+    assert p.choose(deal('new-family'),info(),{'n':1,'min':100}) == (None,'tier_b: общий дневной лимит')
+    assert T.Policy(p.state,NOW+86401).choose(deal(),info(),{'n':1,'min':100})[0]=='c'
+
+
+def test_real_discount_rule_a_is_never_blocked_by_b_c_quota():
+    p=T.Policy(T.empty(),NOW)
+    for i in range(12):
+        d=deal('techbargains');d['id']=str(i);p.reserve(d,'c' if i<3 else 'b')
+    for i in range(20):
+        d=deal();d['id']='a'+str(i)
+        assert p.choose(d,info(threshold=True),{})==('a','tier_b: правило a');p.published_offer(p.reserve(d,'a'))
+    T.validate(p.state)
+    for i in range(T.A_CEILING):
+        d=deal('fam'+str(i%40));d['id']='x'+str(i)
+        if len(p.state['reservations'])<T.A_CEILING:p.published_offer(p.reserve(d,'a'))
+    assert p.choose(deal(),info(threshold=True),{})[0] is None
+    T.validate(p.state)
 
 
 def test_bad_rate_hold_restart_merge_and_half_cap_recovery():

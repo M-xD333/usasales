@@ -56,7 +56,7 @@ RULES.update(gadget_categories.RULES)
 DEFAULT_RULE = (30, 20)
 INFLATE_FACTOR = 3.0    # заявленная «старая» цена > 3× медианы наших наблюдений = подозрительна
 MAX_SANE_DISCOUNT = 85  # скидка больше — скорее ошибка разбора
-RULES_VERSION = 15
+RULES_VERSION = 16
 PARSER_VERSION = 13
 
 
