@@ -14,6 +14,7 @@ import direct_stores
 import product_images
 import merchant_http
 import market_prices
+import zlib
 import discord_signals
 
 BROWSER_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -28,6 +29,22 @@ SEARCH_TERMS = ["ssd", "nvme", "rtx", "radeon", "ryzen", "ddr5",
                 # One-shot GH runner proof: 46593058464, 200 / 25 entries each.
                 "ipad", "tablet", "airpods", "headphones", "smartwatch",
                 "tv", "camera", "speaker", "kindle", "echo"]
+
+
+AMAZON_SEARCHES = [
+    ("cases", "PC Cases", "pc case atx mid tower"),
+    ("coolers", "CPU Coolers", "cpu cooler"),
+    ("motherboards", "Motherboards", "motherboard"),
+    ("gpu", "Graphics Cards", "graphics card"),
+    ("cpu", "Desktop Processors", "desktop processor"),
+    ("ram", "Desktop Memory", "ddr5 desktop memory"),
+    ("ssd", "NVMe SSD", "nvme ssd"),
+    ("psu", "Power Supplies", "atx power supply"),
+    ("monitors", "Gaming Monitors", "gaming monitor"),
+    ("mice", "Gaming Mice", "gaming mouse"),
+    ("keyboards", "Mechanical Keyboards", "mechanical keyboard"),
+    ("headsets", "Gaming Headsets", "gaming headset"),
+]
 
 
 class ConfigError(Exception):
@@ -102,6 +119,11 @@ SOURCES = [
           ("asus-gpu", "ASUS Graphics Cards", "https://eshop.asus.com/us/products/graphics-cards.html"),
           ("google-pixel-direct", "Google Store Pixel", "https://store.google.com/us/collection/offers?hl=en-US"),
       ]],
+    # Same Amazon search-results format as amazon-components (runner: HTTP 200, 0 errors);
+    # categories where the competitor posts most and we had almost nothing.
+    *[Source("amazon-" + sid, "Amazon " + name, "https://www.amazon.com/s?k=" + quote_plus(q),
+             type="store", trust="merchant", allow_undated=True)
+      for sid, name, q in AMAZON_SEARCHES],
 ]
 
 
@@ -277,7 +299,8 @@ def fetch_reddit(source, env=None, session=requests):
 def fetch_store(source, cond=None, session=requests):
     res, t0 = FetchResult(source), time.monotonic()
     state = cond or {}
-    interval = 1800 if state.get("errors", 0) else 900
+    # A per-source offset spreads catalogs of one shop over passes instead of one burst.
+    interval = (1800 if state.get("errors", 0) else 900) + zlib.crc32(source.id.encode()) % 180
     if time.time() - state.get("last_attempt", 0) < interval:
         res.not_modified, res.next_poll = True, state.get("last_attempt", 0) + interval
         return res

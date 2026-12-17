@@ -6,6 +6,10 @@
 O5 и late-edit остаются OFF. Никаких новых расписаний/автоматизаций, publishing workflow, реальных Telegram-проб или ручных правок data/floors. Разрешение push/PR/squash после зелёного CI остаётся только для текущего поручения. Итоги и ограничения измерений: docs/remaining-steps-2026-12-01.md.
 
 
+## Источники как у конкурента, 2026-12-17
+pcpartsdrop — монитор каталогов Best Buy и Amazon. По решению владельца приоритет Amazon и Newegg, Best Buy не добавляется. Добавлены 12 Amazon-поисков по категориям (тот же формат /s?k=, что у работающего amazon-components), trust=merchant: оба порога категории и минимум $15. Интервал каталогов получил стабильное смещение 0–179 с на источник, чтобы не бить один магазин пачкой. Newegg напрямую отдаёт 403 с runner и домашнего IP; обходов нет. Пороги, tier_b, data/ не менялись.
+
+
 ## Шаг 5: только локальные проверки до send, RULES_VERSION=14/PARSER_VERSION=11
 process не вызывает prepare/verify/compare, HTTP image resolver или сетевой redirect resolver. Вес — Lookup.cached, URL — только явная локальная ссылка/кеш; неоднозначная цена — только уже готовая cached product. Неизвестная ссылка остаётся в очереди. Сбор исходных RSS/каталогов по-прежнему сетевой; запрет относится к проверке перед отправкой конкретного оффера. После всех отправок background_verification.run запускает один deadline-limited child <=8s, собирает только market/cache поля (не delivery facts), сохраняет unknown при 403/timeout. Store/peer наблюдения попадают в price DB. Verification_cache validate/load/merge/restart; испорченный optional cache отбрасывается без сброса floors. Старый кеш страницы не доказывает противоречие новой горячей цене. Best Buy: только /site/<slug>/<digits>.p, /site/reviews и /product отвергаются; SKU/URL не выводить и не угадывать. O5/late-edit OFF, никаких новых периодических задач или publishing run.
 
