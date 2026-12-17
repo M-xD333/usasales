@@ -16,7 +16,7 @@ import requests
 import store_links
 
 API = 'https://discord.com/api/v10'
-MIN_INTERVAL_SECONDS = 900
+MIN_INTERVAL_SECONDS = 300  # owner request 2026-12-17: every 5 min; 1800 s after an error
 DEFAULT_CHANNEL_ID = '1583078039296811039'  # owner's #deals-feed (Follow of Build a PC Sales #buildapcsales)
 BATCH_LIMIT = 50
 _SNOWFLAKE = re.compile(r'[0-9]{15,22}')
