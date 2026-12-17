@@ -132,3 +132,11 @@ def test_cursor_validate_and_merge_never_moves_back():
     assert M.merge_state(remote, local)['sources']['discord-bapcs']['discord_cursor'] == '1583100000000000009'
     remote['sources']['discord-bapcs']['last_attempt'] = 30
     assert M.merge_state(remote, local)['sources']['discord-bapcs']['discord_cursor'] == '1583100000000000009'
+
+
+def test_polls_every_five_minutes_and_backs_off_after_error():
+    src = next(s for s in S.SOURCES if s.id == 'discord-bapcs')
+    s = Mock(); s.get.return_value.status_code = 200; s.get.return_value.json.return_value = []
+    assert S.fetch_discord(src, {'last_attempt': time.time() - 290}, session=s, env=ON).not_modified
+    assert not S.fetch_discord(src, {'last_attempt': time.time() - 310}, session=s, env=ON).not_modified
+    assert S.fetch_discord(src, {'last_attempt': time.time() - 310, 'errors': 1}, session=s, env=ON).not_modified
