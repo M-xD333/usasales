@@ -14,7 +14,6 @@ import direct_stores
 import product_images
 import merchant_http
 import market_prices
-import bestbuy_api
 import zlib
 
 BROWSER_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -41,10 +40,10 @@ AMAZON_SEARCHES = [
     ("ssd", "NVMe SSD", "nvme ssd"),
     ("psu", "Power Supplies", "atx power supply"),
     ("monitors", "Gaming Monitors", "gaming monitor"),
+    ("mice", "Gaming Mice", "gaming mouse"),
+    ("keyboards", "Mechanical Keyboards", "mechanical keyboard"),
+    ("headsets", "Gaming Headsets", "gaming headset"),
 ]
-BESTBUY_QUERIES = ["graphics card", "desktop processor", "motherboard", "desktop memory", "internal solid state drive",
-                   "power supply", "computer case", "cpu cooler", "gaming keyboard", "gaming mouse", "gaming headset",
-                   "gaming monitor", "google pixel", "synthesizer"]
 
 
 class ConfigError(Exception):
@@ -122,10 +121,6 @@ SOURCES = [
     *[Source("amazon-" + sid, "Amazon " + name, "https://www.amazon.com/s?k=" + quote_plus(q),
              type="store", trust="merchant", allow_undated=True)
       for sid, name, q in AMAZON_SEARCHES],
-    # Official Best Buy Products API; inactive until BESTBUY_API_KEY is set (no request without it).
-    *[Source("bestbuy-" + q.replace(" ", "-"), "Best Buy", bestbuy_api.SCHEME + q.replace(" ", "+"),
-             type="store", trust="merchant", allow_undated=True, note="Best Buy Products API, onSale=true")
-      for q in BESTBUY_QUERIES],
 ]
 
 
@@ -152,8 +147,6 @@ def active_sources(env=None, log=print):
     out = []
     for s in SOURCES:
         if s.id in disable or not (s.enabled or s.id in enable):
-            continue
-        if s.url.startswith(bestbuy_api.SCHEME) and not bestbuy_api.api_key(env):
             continue
         if s.type == "reddit":
             try:
@@ -305,8 +298,6 @@ def fetch_store(source, cond=None, session=requests):
     if time.time() - state.get("last_attempt", 0) < interval:
         res.not_modified, res.next_poll = True, state.get("last_attempt", 0) + interval
         return res
-    if source.url.startswith(bestbuy_api.SCHEME):
-        return bestbuy_api.fetch_source(source, res, session=session)
     try:
         headers = {"User-Agent": BROWSER_UA, "Accept-Language": "en-US,en;q=0.9"}
         # US catalog only; never bypass CAPTCHA/access challenges.
