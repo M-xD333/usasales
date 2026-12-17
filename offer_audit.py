@@ -20,6 +20,17 @@ MAX_BYTES = 1_500_000
 MAX_RAW = 24_000_000
 MAX_ROWS = 25_000
 TTL = 14 * 86400
+# Off-topic offers (other/review) and same-listing feed duplicates carry no decision value per row:
+# they are kept as per-day counters of unique listings (2026-12-17, they were 40%+ of the capped ledger).
+NOISE_CATEGORIES = ('other', 'review')
+ROUTINE_MERCHANT = ('прямой каталог: нужна скидка', 'экономия не больше $10')
+DELIVERY = ('published', 'sending', 'delivery_unknown', 'policy_switch')
+SUMMARY_DAYS = 15
+# 128-bit identifiers: random hex does not compress and was ~25% of the gzip cap.
+HASH = 32
+MAX_BUCKETS = 300
+MAX_SEEN_DAY = 20_000
+SEEN_DAYS = 2
 LIMITS = {'id':64,'listing':64,'key':80,'source':64,'store':64,'store_basis':12,'candidate_key':80,
           'category':32,'title':160,'decision':32,'reason':240,'was_kind':16,'trust':16}
 
@@ -34,6 +45,64 @@ def material_evidence(value):
 
 def number(v):
     return isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v)
+
+
+def noise(row):
+    """True when a row is only volume, not a decision worth a full record."""
+    if row.get('decision') in DELIVERY or row.get('tier_b'):return False
+    # A store catalog listing at its ordinary price is a price observation (kept in price_db), not a deal.
+    if row.get('trust')=='merchant' and str(row.get('reason','')).startswith(ROUTINE_MERCHANT):return True
+    if row.get('discount_evidence'):return False
+    return row.get('category') in NOISE_CATEGORIES or row.get('decision')=='duplicate_in_batch'
+
+
+def important(row):
+    """Rows trimmed last when the size cap binds."""
+    return row.get('decision') in DELIVERY+('duplicate',) or bool(row.get('tier_b'))
+
+
+def bucket(row):
+    return '|'.join(str(row.get(k,''))[:n] for k,n in (('category',16),('decision',20),('trust',12),('reason',60)))
+
+
+def absorb(doc, rows):
+    """Count noise rows once per UTC day and listing; return the rest. Pure; doc is changed in place."""
+    summary=doc.setdefault('summary',{'days':{},'seen':{}})
+    batch=set();keep=[]
+    for row in rows:
+        if not noise(row):keep.append(row);continue
+        day=str(int(row['ts']//86400));tag=row['listing'][:12]
+        seen=summary['seen'].setdefault(day,[])
+        if (day,tag) in batch:continue
+        batch.add((day,tag))
+        if tag in seen:continue
+        seen.append(tag)
+        counts=summary['days'].setdefault(day,{});k=bucket(row)
+        if k in counts or len(counts)<MAX_BUCKETS:counts[k]=counts.get(k,0)+1
+        else:counts['overflow']=counts.get('overflow',0)+1
+    return keep
+
+
+def _trim_summary(summary, now):
+    today=int(now//86400)
+    summary['days']={d:c for d,c in summary['days'].items() if today-SUMMARY_DAYS<int(d)<=today+1}
+    summary['seen']={d:v[-MAX_SEEN_DAY:] for d,v in summary['seen'].items() if today-SEEN_DAYS<int(d)<=today+1}
+    return summary
+
+
+def validate_summary(summary):
+    if not isinstance(summary,dict) or set(summary)!={'days','seen'}:raise ValueError('invalid audit summary')
+    days,seen=summary['days'],summary['seen']
+    if not isinstance(days,dict) or not isinstance(seen,dict) or len(days)>SUMMARY_DAYS+2 or len(seen)>SEEN_DAYS+2:
+        raise ValueError('invalid audit summary')
+    for d,counts in days.items():
+        if not d.isdigit() or not isinstance(counts,dict) or len(counts)>MAX_BUCKETS+1:raise ValueError('invalid audit summary day')
+        if any(not isinstance(k,str) or len(k)>120 or type(v) is not int or v<0 for k,v in counts.items()):
+            raise ValueError('invalid audit summary count')
+    for d,tags in seen.items():
+        if not d.isdigit() or not isinstance(tags,list) or len(tags)>MAX_SEEN_DAY:raise ValueError('invalid audit summary seen')
+        if any(not isinstance(t,str) or len(t)!=12 for t in tags):raise ValueError('invalid audit summary seen')
+    return summary
 
 
 def decode(data):
@@ -60,6 +129,7 @@ def decode(data):
             raise ValueError('invalid audit timestamp/version')
         if any(row.get(k) is not None and not number(row[k]) for k in ('price','was','seen_ts','published_ts')):
             raise ValueError('invalid audit price/time')
+    if 'summary' in doc:validate_summary(doc['summary'])
     runtime=doc.get('runtime')
     if runtime is not None and (not isinstance(runtime,dict) or not number(runtime.get('at')) or not isinstance(runtime.get('log_line'),str) or len(runtime['log_line'])>250):
         raise ValueError('invalid runtime receipt')
@@ -77,12 +147,15 @@ def compact(doc, now, limit=MAX_BYTES):
     doc=copy.deepcopy(doc);cutoff=now-TTL
     rows=[r for r in doc['rows'] if cutoff<=r['last_ts']<=now+1]
     for r in rows: r['ts']=max(r['ts'],cutoff)
-    rows.sort(key=lambda r:(r['last_ts'],r['id']))
+    rows=absorb(doc,rows);_trim_summary(doc['summary'],now)
+    # Least important and oldest first: the cap removes routine queue states before deliveries/holds.
+    rows.sort(key=lambda r:(important(r),r['last_ts'],r['id']))
     removed=rows[:-MAX_ROWS] if len(rows)>MAX_ROWS else []
     rows=rows[-MAX_ROWS:]
     def candidate(skip):
         dropped=removed+rows[:skip]
-        return dict(doc,rows=rows[skip:],
+        kept=sorted(rows[skip:],key=lambda r:(r['last_ts'],r['id']))
+        return dict(doc,rows=kept,
                     dropped_capacity=doc.get('dropped_capacity',0)+len(dropped),
                     truncated_before=max([doc.get('truncated_before',0)]+[r['last_ts'] for r in dropped]))
     result=candidate(0);data,raw_size=_pack(result)
@@ -106,6 +179,16 @@ def merge_bytes(remote, local, now=None):
     doc={'version':1,'started_at':min(a['started_at'],b['started_at']),
          'truncated_before':max(a.get('truncated_before',0),b.get('truncated_before',0)),
          'dropped_capacity':max(a.get('dropped_capacity',0),b.get('dropped_capacity',0)), 'rows':list(rows.values())}
+    days={};seen={}
+    for d in (a,b):
+        summary=d.get('summary') or {'days':{},'seen':{}}
+        for day,counts in summary['days'].items():
+            target=days.setdefault(day,{})
+            for k,v in counts.items():target[k]=max(target.get(k,0),v)
+        for day,tags in summary['seen'].items():
+            target=seen.setdefault(day,[]);known=set(target)
+            target.extend(t for t in tags if t not in known)
+    doc['summary']={'days':days,'seen':seen}
     runtime=max((d['runtime'] for d in (a,b) if isinstance(d.get('runtime'),dict)),key=lambda r:r['at'],default=None)
     if runtime:doc['runtime']=runtime
     return compact(doc,time.time() if now is None else now)[1]
@@ -139,18 +222,18 @@ class Ledger:
         try:
             self.seq+=1
             source=str(d.get('source_id',''));item=str(d.get('id',''))
-            listing=hashlib.sha256((source+'\0'+item).encode()).hexdigest()
+            listing=hashlib.sha256((source+'\0'+item).encode()).hexdigest()[:HASH]
             # Resolve to a public product key only when the primary URL is actually known.
             url=M.canonical_url(d.get('url'))
             asin=None if W.bundle(d) else d.get('asin')
             key=('asin:'+asin.upper()) if isinstance(asin,str) and len(asin)==10 else (
-                 'url:'+hashlib.sha256(url.encode()).hexdigest() if url else 'listing:'+listing)
+                 'url:'+hashlib.sha256(url.encode()).hexdigest()[:HASH] if url else 'listing:'+listing)
             candidates = {M.canonical_url(store_links.unwrap(u)) for u in d.get('store_candidates', []) if isinstance(u,str)}
             candidates = {u for u in candidates if u and M.shop(u) and store_links.merchant_url(u)}
-            candidate_key = ('url:'+hashlib.sha256(next(iter(candidates)).encode()).hexdigest()) if len(candidates)==1 else ''
+            candidate_key = ('url:'+hashlib.sha256(next(iter(candidates)).encode()).hexdigest()[:HASH]) if len(candidates)==1 else ''
             merchant = url if store_links.merchant_url(url) else (next(iter(candidates)) if len(candidates)==1 else '')
             if id(d) not in self.objects:
-                rid=hashlib.sha256((listing+'\0'+str(self.now)+'\0'+str(d.get('price'))).encode()).hexdigest()
+                rid=hashlib.sha256((listing+'\0'+str(self.now)+'\0'+str(d.get('price'))).encode()).hexdigest()[:HASH]
                 self.objects[id(d)]=(d,rid)
             rid=self.objects[id(d)][1]
             row={'id':rid,'listing':listing,'key':key,'candidate_key':candidate_key,'ts':self.now,'last_ts':self.now,'seq':self.seq,
